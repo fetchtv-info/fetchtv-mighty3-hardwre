@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -108,6 +110,21 @@ type hdhr struct {
 	cmds    *cmdQueue
 	log     *Logger
 	cfgPath string
+
+	// cfgGood is the last config that parsed and validated. The menu rewrites
+	// config.json on every change, so a half-written file or a typo must not
+	// silently revert warm_seconds, guide_offset and the rest to defaults.
+	cfgMu     sync.Mutex
+	cfgGood   Config
+	cfgHave   bool
+	cfgErrMsg string
+	cfgErrAt  time.Time
+	// spaceMu throttles the low-space log line; spaceAt is its last emission.
+	spaceMu sync.Mutex
+	spaceAt time.Time
+	// errMu guards lastErr, the most recent failure worth showing in health.
+	errMu   sync.Mutex
+	lastErr string
 	root    string
 	port    int
 	guide   *GuideStore
@@ -123,7 +140,10 @@ type hdhr struct {
 	// appeared", "start failed h=-1") rather than merely queue.
 	startMu sync.Mutex
 	active  map[string]string // recording file -> LCN, persisted in state/
-	lastLCN string            // most recently opened tuner, served at "/"
+	// pending maps a start's id -> "lcn|unix" until its file is discovered, so
+	// a restart in that window can still stop the recorder it left running.
+	pending map[string]string
+	lastLCN string // most recently opened tuner, served at "/"
 	// slots[i] is the viewer on /tuner<i>. A slot is one viewer: a new request
 	// on it replaces the stream it holds (see serveTuner).
 	slots   [tunerCount]*slotHold
@@ -158,6 +178,11 @@ type liveStream struct {
 	// file id. It is what lets us delete through the vendor API instead of
 	// unlinking, which would leave the index stale.
 	id string
+	// started is when this stream took its tuner: max_stream_hours is measured
+	// from here, so a client left on over a weekend cannot fill the disk.
+	started time.Time
+	// bytes is what has been sent to clients so far, for the health page.
+	bytes atomic.Int64
 }
 
 // lastWriteAt records write progress so the reaper can tell a live stream from
@@ -175,10 +200,25 @@ func (h *hdhr) reapStaleStreams() {
 	t := time.NewTicker(staleStreamCheck)
 	defer t.Stop()
 	for range t.C {
-		var stale []string
+		var stale, tooLong, lowSpace []string
 		now := time.Now()
+		cfg := h.cfg()
+		// One stream writes about 14 GB/h, so a viewer left on (or a client
+		// that never disconnects) can fill the PVR over a weekend.
+		low := false
+		if free, err := pvrFreeBytes(); err == nil && cfg.MinFreeGB > 0 && free < uint64(cfg.MinFreeGB)<<30 {
+			low = true
+		}
 		h.mu.Lock()
 		for lcn, ls := range h.streams {
+			if low {
+				lowSpace = append(lowSpace, lcn)
+				continue
+			}
+			if !ls.idle && maxStreamExpired(cfg, ls.started, now) {
+				tooLong = append(tooLong, lcn)
+				continue
+			}
 			// A warm recording whose window has passed is stopped like any
 			// other; a busy one is only reclaimed if its writes stopped.
 			if ls.idle {
@@ -195,6 +235,14 @@ func (h *hdhr) reapStaleStreams() {
 			}
 		}
 		h.mu.Unlock()
+		for _, lcn := range lowSpace {
+			h.log.Printf("stream lcn=%s: stopping - PVR free space is below min_free_gb=%d", lcn, cfg.MinFreeGB)
+			h.releaseStream(lcn)
+		}
+		for _, lcn := range tooLong {
+			h.log.Printf("stream lcn=%s: stopping - open longer than max_stream_hours=%d", lcn, cfg.MaxStreamHours)
+			h.releaseStream(lcn)
+		}
 		for _, lcn := range stale {
 			h.log.Printf("stream lcn=%s: reclaiming the tuner (warm window over or writes stalled)", lcn)
 			h.releaseStream(lcn)
@@ -279,6 +327,20 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 			"BaseURL":         base,
 			"LineupURL":       base + "/lineup.json",
 			"TunerCount":      tunerCount,
+		})
+	})
+
+	// /lineup_status.json is the "can this tuner scan?" probe that Plex and
+	// Jellyfin ask when a tuner is added. The box's channel list comes from the
+	// vendor scan, not from here, so report a finished scan rather than offer
+	// one that would do nothing.
+	mux.HandleFunc("/lineup_status.json", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"ScanInProgress": 0,
+			"ScanPossible":   1,
+			"Source":         "Antenna",
+			"SourceList":     []string{"Antenna"},
+			"Progress":       100,
 		})
 	})
 
@@ -436,11 +498,21 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 	// the UI lives at /ui/ and "/" is the stream.
 	mux.HandleFunc("/", h.serveRoot)
 	h.loadRegistry()
-	h.sweepOrphans()
-	// Sweep again periodically: a stream whose client vanished while the daemon
-	// was busy can leave a file behind, and waiting for the next boot is too
-	// long. Files in use by a live stream are skipped.
+	h.loadPending()
+	// The page loads after this process, so a sweep during registration cannot
+	// read the vendor index at all (every command times out and the log fills
+	// with "could not read the index"). Wait for the page to answer, then sweep
+	// and repeat hourly: a stream whose client vanished while the daemon was
+	// busy can leave a file behind, and waiting for the next boot is too long.
 	go func() {
+		for i := 0; i < 36; i++ {
+			c := h.cmds.add("pvrlist", "")
+			if rep, ok := h.cmds.wait(c.ID, 3*time.Second); ok && rep.OK {
+				break
+			}
+			time.Sleep(5 * time.Second)
+		}
+		h.sweepOrphans()
 		for range time.Tick(time.Hour) {
 			h.sweepOrphans()
 		}
@@ -575,6 +647,7 @@ func (h *hdhr) noteRecording(file, lcn, handle, id string) {
 	h.active[file] = lcn + "|" + handle + "|" + id
 	h.mu.Unlock()
 	h.saveRegistry()
+	h.clearPending(id)
 }
 
 // splitActive decodes a registry value back into its LCN, handle and id.
@@ -609,6 +682,13 @@ func (h *hdhr) sweepOrphans() {
 		inUse[ls.file] = true
 	}
 	h.mu.Unlock()
+
+	// 0. Recorders left running by a start that never resolved, and zero-byte
+	//    stubs the index still holds. Both are removed through the vendor API.
+	h.reconcilePending()
+	if n := h.sweepZeroByteStubs(inUse); n > 0 {
+		h.log.Printf("pvr: removed %d zero-byte stub(s)", n)
+	}
 
 	removed := 0
 	for file, val := range recorded {
@@ -680,12 +760,115 @@ func (h *hdhr) serveRoot(w http.ResponseWriter, r *http.Request) {
 	h.serveLCN(w, r, lcn)
 }
 
+// cfg returns the live config, re-read on every call so a menu change applies
+// without a restart. A file that fails to parse keeps the last good settings:
+// reverting everything to the defaults would drop warm_seconds and guide_offset
+// with nothing in the log to say why.
 func (h *hdhr) cfg() Config {
 	c, err := loadConfig(h.cfgPath)
-	if err != nil {
-		return defaultConfig()
+	if err == nil {
+		h.cfgMu.Lock()
+		h.cfgGood, h.cfgHave, h.cfgErrMsg = c, true, ""
+		h.cfgMu.Unlock()
+		return c
 	}
-	return c
+	h.cfgMu.Lock()
+	defer h.cfgMu.Unlock()
+	// One line per distinct error, then at most every ten minutes: the menu
+	// can race a rewrite against these reads.
+	if h.cfgErrMsg != err.Error() || time.Since(h.cfgErrAt) > 10*time.Minute {
+		h.cfgErrMsg, h.cfgErrAt = err.Error(), time.Now()
+		if h.log != nil {
+			h.log.Printf("config: %v - keeping the last good settings", err)
+		}
+	}
+	if h.cfgHave {
+		return h.cfgGood
+	}
+	return defaultConfig()
+}
+
+// maxStreamExpired reports whether a stream has been open longer than
+// max_stream_hours allows. Pure, so the policy is testable without a stream.
+func maxStreamExpired(cfg Config, started, now time.Time) bool {
+	if cfg.MaxStreamHours <= 0 || started.IsZero() {
+		return false
+	}
+	return now.Sub(started) > time.Duration(cfg.MaxStreamHours)*time.Hour
+}
+
+// warmBlockedBySpace reports whether free space on the PVR volume is below the
+// configured floor. Kept pure so the policy can be tested without a mount.
+func warmBlockedBySpace(cfg Config, free uint64) bool {
+	return cfg.MinFreeGB > 0 && free < uint64(cfg.MinFreeGB)<<30
+}
+
+// logLowSpace reports, at most once every 30 minutes, that warm recorders were
+// released because the PVR volume is under min_free_gb.
+func (h *hdhr) logLowSpace(free uint64, minGB int) {
+	h.spaceMu.Lock()
+	quiet := time.Since(h.spaceAt) < 30*time.Minute
+	if !quiet {
+		h.spaceAt = time.Now()
+	}
+	h.spaceMu.Unlock()
+	if quiet || h.log == nil {
+		return
+	}
+	h.log.Printf("pvr: %.1f GB free, below min_free_gb=%d - not keeping recorders warm",
+		float64(free)/(1<<30), minGB)
+}
+
+// noteError records the most recent failure for the health page.
+func (h *hdhr) noteError(msg string) {
+	if msg == "" {
+		return
+	}
+	h.errMu.Lock()
+	h.lastErr = time.Now().Format("2006-01-02T15:04:05Z") + " " + msg
+	h.errMu.Unlock()
+}
+
+func (h *hdhr) lastError() string {
+	h.errMu.Lock()
+	defer h.errMu.Unlock()
+	return h.lastErr
+}
+
+// streamHealth describes every tuner the daemon is holding, for the health page.
+func (h *hdhr) streamHealth() []map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]map[string]any, 0, len(h.streams))
+	for lcn, ls := range h.streams {
+		age := 0
+		if !ls.started.IsZero() {
+			age = int(time.Since(ls.started).Seconds())
+		}
+		out = append(out, map[string]any{
+			"lcn": lcn, "file": ls.file, "id": ls.id, "handle": ls.handle,
+			"idle": ls.idle, "age_s": age, "bytes": ls.bytes.Load(),
+		})
+	}
+	return out
+}
+
+// freeTuners counts recorders that could still serve a new channel.
+func (h *hdhr) freeTuners() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := tunerCount - len(h.streams) - len(h.starting)
+	if n < 0 {
+		n = 0
+	}
+	return n
+}
+
+// cfgError reports the last config read failure, "" when the file is fine.
+func (h *hdhr) cfgError() string {
+	h.cfgMu.Lock()
+	defer h.cfgMu.Unlock()
+	return h.cfgErrMsg
 }
 
 // baseURL follows the request: adding the tuner by address means the client's
@@ -974,7 +1157,8 @@ func (h *hdhr) serveStream(w http.ResponseWriter, r *http.Request, lcn string, s
 	// parameters from the first packets, and reports the audio as "mp3, 0
 	// channels" before failing the mux with "No input detected". Sending the
 	// recorded PSI up front makes the first packets self-describing.
-	if psi := psiPrelude(f, ls.base, size); len(psi) > 0 {
+	plan := planPSI(f, ls.base, size, h.cfg().PrunePMT)
+	if psi := psiPrelude(f, ls.base, size, plan); len(psi) > 0 {
 		_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
 		if _, werr := w.Write(psi); werr != nil {
 			h.log.Printf("stream lcn=%s: client gone writing PSI prelude: %v", lcn, werr)
@@ -990,14 +1174,32 @@ func (h *hdhr) serveStream(w http.ResponseWriter, r *http.Request, lcn string, s
 	lastData := time.Now()
 	var sent int64
 	restarts := 0
+	var pmtCC uint8
+	pmtSince := 0
+	var filtered, carry bytes.Buffer
 	for {
 		n, rerr := f.Read(buf)
 		if n > 0 {
 			lastData = time.Now()
 			// A client that stops reading must not pin the tuner: give every
 			// write a deadline and drop the stream when it expires.
+			out := buf[:n]
+			if plan != nil {
+				// Join any bytes left over from the previous read first: a
+				// read is not a whole number of TS packets.
+				filtered.Reset()
+				carry.Write(buf[:n])
+				tail := plan.filterTS(carry.Bytes(), &filtered, &pmtCC, &pmtSince)
+				carry.Reset()
+				carry.Write(tail)
+				out = filtered.Bytes()
+				if len(out) == 0 {
+					ls.lastWriteAt(h)
+					continue
+				}
+			}
 			_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
-			if _, werr := w.Write(buf[:n]); werr != nil {
+			if _, werr := w.Write(out); werr != nil {
 				h.log.Printf("stream lcn=%s: client gone after %d bytes (sent %d): %v", lcn, n, sent, werr)
 				break
 			}
@@ -1005,6 +1207,7 @@ func (h *hdhr) serveStream(w http.ResponseWriter, r *http.Request, lcn string, s
 				flusher.Flush()
 			}
 			sent += int64(n)
+			ls.bytes.Add(int64(n))
 			ls.lastWriteAt(h)
 			continue
 		}
@@ -1319,7 +1522,11 @@ func (h *hdhr) tunerWarningText() string {
 // recorder gate is held, so no stop can slip in between the start and the claim.
 func (h *hdhr) claimHandle(rep Report, ok bool) {
 	if ok && rep.OK {
-		h.handles.claim(detailValue(rep.Detail, "handle"), detailValue(rep.Detail, "id"))
+		id := detailValue(rep.Detail, "id")
+		h.handles.claim(detailValue(rep.Detail, "handle"), id)
+		// Remember the start before its file exists: if the daemon restarts in
+		// the next few seconds, this id is the only handle on a live recorder.
+		h.notePending(id, detailValue(rep.Detail, "lcn"))
 	}
 }
 
@@ -1615,6 +1822,7 @@ func (h *hdhr) acquire(lcn string) (*liveStream, error) {
 			}
 		}
 		if !found {
+			h.noteError("start lcn=" + lcn + " produced no recording")
 			releaseSlot()
 			// The box answered that it was recording, so a recorder exists. Abandoning
 			// it here is what used to leak a tuner: the handle was never used to stop.
@@ -1701,7 +1909,7 @@ func (h *hdhr) acquire(lcn string) (*liveStream, error) {
 	}
 
 	h.noteStarted(lcn)
-	ls := &liveStream{lcn: lcn, file: file, refs: 1, lastWrite: time.Now(), base: base,
+	ls := &liveStream{lcn: lcn, file: file, refs: 1, lastWrite: time.Now(), base: base, started: time.Now(),
 		handle: detailValue(rep.Detail, "handle"),
 		id:     detailValue(rep.Detail, "id")}
 	h.mu.Lock()
@@ -1720,7 +1928,7 @@ func (h *hdhr) acquire(lcn string) (*liveStream, error) {
 // Without it the client can receive hundreds of KB of video before the first
 // PAT, which is legal MPEG-TS but defeats short-probe consumers: TVHeadend's
 // libav gives up on the audio and drops the mux.
-func psiPrelude(f *os.File, floor, size int64) []byte {
+func psiPrelude(f *os.File, floor, size int64, plan *psiPlan) []byte {
 	if floor < 0 {
 		floor = 0
 	}
@@ -1791,6 +1999,12 @@ func psiPrelude(f *os.File, floor, size int64) []byte {
 		if 5+ptr >= len(pkt) || pkt[5+ptr] != 0x02 {
 			continue
 		}
+		if plan != nil {
+			// Ours replaces it: advertising the pruned-away streams in the
+			// first PMT a client sees would defeat the point.
+			seen[pid] = true
+			continue
+		}
 		seen[pid] = true
 		pmts = append(pmts, append([]byte(nil), pkt...))
 		if len(pmts) == len(pmtPIDs) {
@@ -1801,6 +2015,17 @@ func psiPrelude(f *os.File, floor, size int64) []byte {
 		return nil
 	}
 
+	if plan != nil {
+		var cc uint8
+		ours := plan.pmtWithCC(&cc)
+		out := make([]byte, 0, 3*(len(pat)+len(ours)))
+		for i := 0; i < 3; i++ {
+			out = append(out, pat...)
+			out = append(out, ours...)
+			ours = plan.pmtWithCC(&cc)
+		}
+		return out
+	}
 	out := make([]byte, 0, 3*(len(pat)+188*len(pmts)))
 	for i := 0; i < 3; i++ {
 		out = append(out, pat...)
@@ -1983,7 +2208,17 @@ func (h *hdhr) release(lcn string) {
 	// Keep the recorder running for a while: a scanner that comes back, or a
 	// viewer switching between two channels, then gets a first byte instantly
 	// instead of waiting ~5s for the box to start a recorder again.
-	warm := h.cfg().WarmSeconds
+	cfg := h.cfg()
+	warm := cfg.WarmSeconds
+	if warm > 0 && cfg.MinFreeGB > 0 {
+		// A warm recorder writes a live stream continuously (measured 4 MB/s,
+		// about 14 GB/h). On a nearly full volume, releasing it is far cheaper
+		// than filling the disk the recorder and the vendor's index both need.
+		if free, err := pvrFreeBytes(); err == nil && warmBlockedBySpace(cfg, free) {
+			warm = 0
+			h.logLowSpace(free, cfg.MinFreeGB)
+		}
+	}
 	if warm > 0 {
 		ls.idle = true
 		ls.expire = time.Now().Add(time.Duration(warm) * time.Second)
@@ -2095,12 +2330,24 @@ func (h *hdhr) stopRecording(lcn, file, handle, id string) {
 			return
 		}
 		c := h.cmds.add("stream_stop", lcn+"|"+handle)
+		// Fast stop hands the recorder lock back as soon as the command is
+		// queued: the page processes commands in order anyway, so a following
+		// start waits behind the actual stop, not behind our belief about it.
+		// The ack, the growth check and the index-aware delete still run; only
+		// the blocking wait leaves the critical path.
+		fast := h.cfg().FastStop
+		if fast {
+			h.unlockRecorder()
+			h.log.Printf("stream lcn=%s: stop sent for record %s (fast stop: not holding the recorder for the ack)", lcn, id)
+		}
 		rep, ok := h.cmds.wait(c.ID, 20*time.Second)
 		if ok {
 			h.handles.markStopped(id)
 		}
 		h.setRetiring(file, false)
-		h.unlockRecorder()
+		if !fast {
+			h.unlockRecorder()
+		}
 		if !ok {
 			// Never delete the file here: the recorder may still be writing to
 			// it, and the file is the only visible evidence that it is. Let the

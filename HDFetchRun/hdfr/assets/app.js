@@ -222,11 +222,11 @@
       { k: "Jellyfin", v: daemonUrl() || "unknown", act: null },
       { k: "IPTV playlist", v: daemonUrl() ? daemonUrl() + "playlist.m3u" : "unknown", act: null },
       { k: "XMLTV guide", v: daemonUrl() ? daemonUrl() + "guide.xml" : "unknown", act: null },
-      { k: "TVH API", v: daemonUrl() ? daemonUrl() + "api/serverinfo" : "unknown", act: null },
       { k: "Channels", v: channels.length + " stored", act: null },
       { k: "Scan for channels", v: "clears the list, stops live TV", act: askScan },
       { k: "Refresh guide", v: guideSummary(), act: refreshGuide },
       { k: "Guide city", v: (guide && guide.city) || "?", act: openCityPicker },
+      { k: "Stream Limit (h)", v: limitLabel(daemon.max_stream_h || 0), act: openLimitPicker },
       { k: "Debug harness", v: daemon.debug ? "on" : "off", act: toggleDebug },
       { k: "Tuned channels", v: (daemon.streams && daemon.streams.length) ? daemon.streams.join(", ") : "none", act: null },
       { k: "Viewing Live", v: viewingSummary(), act: null },
@@ -286,6 +286,63 @@
     menuEl.className = "hidden";
     showMsg("Scan for channels?", "this clears the stored list - OK to start, Back to cancel");
     log("scan: confirm shown");
+  }
+
+  /* ---------- stream limit picker --------------------------------------- */
+
+  /* A fixed list rather than a text field: this is a remote, and the useful
+     values are few. 0 keeps the old behaviour (no limit); anything else ends a
+     stream that has been open that many hours. */
+  var streamLimits = [0, 1, 2, 4, 6, 8, 12, 24, 48];
+  var limitSel = 0;
+
+  function limitLabel(v) { return v === 0 ? "no limit" : v + " h"; }
+
+  function openLimitPicker() {
+    mode = "limit";
+    hideOsd();
+    var cur = daemon.max_stream_h || 0;
+    limitSel = 0;
+    for (var i = 0; i < streamLimits.length; i++) {
+      if (streamLimits[i] === cur) { limitSel = i; }
+    }
+    renderLimit();
+    menuEl.className = "";
+    log("stream limit picker");
+  }
+
+  function renderLimit() {
+    menuRows.innerHTML = "";
+    for (var i = 0; i < streamLimits.length; i++) {
+      var tr = document.createElement("tr");
+      var tdK = document.createElement("td");
+      tdK.className = "k";
+      tdK.textContent = limitLabel(streamLimits[i]);
+      var tdV = document.createElement("td");
+      tdV.className = "v";
+      tdV.textContent = (streamLimits[i] === (daemon.max_stream_h || 0)) ? "current" : "";
+      tr.appendChild(tdK);
+      tr.appendChild(tdV);
+      if (i === limitSel) { tr.className = "sel"; }
+      menuRows.appendChild(tr);
+    }
+  }
+
+  function pickLimit() {
+    var v = streamLimits[limitSel];
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/config?max_stream_hours=" + v, true);
+    x.onload = function () {
+      if (x.status === 200) {
+        daemon.max_stream_h = v;
+        log("stream limit -> " + limitLabel(v));
+        mode = "menu";
+        buildMenu();
+      } else {
+        log("stream limit change failed: " + x.status);
+      }
+    };
+    x.send();
   }
 
   /* ---------- guide (EPG) ------------------------------------------------ */
@@ -509,6 +566,34 @@
         if (num(idx) < 0) { report(c, false, "id " + id + " not in index"); cmdBusy = false; return; }
         var info = String(call("Ag_playBack_getFileInfo", [num(idx)]));
         report(c, true, "index=" + idx + " info=" + info.replace(/ /g, "_"));
+        cmdBusy = false;
+        return;
+      }
+      if (c.cmd === "pvrfind") {
+        // Find the index entry for a file name, so a leftover can be removed
+        // through the vendor index instead of being unlinked.
+        var want = String(c.arg);
+        var n = num(call("Ag_playBack_rangeFile", [0, 0]));
+        var hit = null;
+        for (var i = 0; i < n; i++) {
+          var f = String(call("Ag_playBack_getFileInfo", [i])).split("@");
+          if (f[4] === want) { hit = { i: i, id: f[0], kb: f[6] }; break; }
+        }
+        if (!hit) { report(c, true, "missing count=" + n); cmdBusy = false; return; }
+        report(c, true, "id=" + hit.id + " kb=" + hit.kb + " idx=" + hit.i);
+        cmdBusy = false;
+        return;
+      }
+      if (c.cmd === "pvrfindid") {
+        var wid = String(c.arg);
+        var n2 = num(call("Ag_playBack_rangeFile", [0, 0]));
+        var hit2 = null;
+        for (var i2 = 0; i2 < n2; i2++) {
+          var f2 = String(call("Ag_playBack_getFileInfo", [i2])).split("@");
+          if (f2[0] === wid) { hit2 = { i: i2, name: f2[4], kb: f2[6] }; break; }
+        }
+        if (!hit2) { report(c, false, "id " + wid + " not in index"); cmdBusy = false; return; }
+        report(c, true, "name=" + hit2.name + " kb=" + hit2.kb + " idx=" + hit2.i);
         cmdBusy = false;
         return;
       }
@@ -856,6 +941,14 @@
       return;
     }
     if (mode === "scan") { return; }        // ignore input while scanning
+
+    if (mode === "limit") {
+      if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { mode = "menu"; buildMenu(); return; }
+      if (kc === K.UP || kc === K.CHUP) { limitSel = (limitSel - 1 + streamLimits.length) % streamLimits.length; renderLimit(); return; }
+      if (kc === K.DOWN || kc === K.CHDOWN) { limitSel = (limitSel + 1) % streamLimits.length; renderLimit(); return; }
+      if (kc === K.OK) { pickLimit(); return; }
+      return;
+    }
 
     if (mode === "picker") {
       if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { mode = "menu"; buildMenu(); return; }

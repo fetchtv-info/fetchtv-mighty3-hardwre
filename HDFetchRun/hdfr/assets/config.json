@@ -10,5 +10,7 @@
   "warm_seconds": 0,
   "guide_url": "",
   "guide_refresh_hours": 24,
+  "min_free_gb": 5,
+  "fast_stop": false,
   "ntp_server": "pool.ntp.org"
 }

@@ -41,6 +41,27 @@ type Config struct {
 	// seconds, so this is what makes a rescan succeed; it costs a tuner while
 	// warm. 0 disables it.
 	WarmSeconds int `json:"warm_seconds"`
+	// MinFreeGB releases a warm recorder when the PVR volume has less free
+	// space than this, instead of holding it. A warm recorder writes a live
+	// transport stream continuously (measured 4 MB/s, about 14 GB/h), so an
+	// unguarded warm window can fill the volume during an idle evening and
+	// take the vendor's own PVR index down with it. 0 disables the check.
+	MinFreeGB int `json:"min_free_gb"`
+	// PrunePMT advertises only video/audio/subtitle streams and stops
+	// forwarding the rest (DSM-CC data carousels and SL streams that no player
+	// needs). Off by default: it rewrites what every client sees.
+	PrunePMT bool `json:"prune_pmt"`
+	// MaxStreamHours ends a stream that has been open this long, so a viewer
+	// left on (or a client that never disconnects) cannot fill the PVR over a
+	// weekend: one stream writes ~14 GB/h. 0 disables the limit.
+	MaxStreamHours int `json:"max_stream_hours"`
+	// FastStop stops holding the recorder lock while the box acknowledges a
+	// stop. The stop is still sent, acknowledged in the background, checked
+	// against file growth and deleted through the vendor index - only the
+	// blocking wait moves off the path a following start has to queue behind.
+	// Measured 2026-12-01: neutral for time-to-first-byte (2.5 s vs 2.6 s
+	// median over 10 switches) and no increase in stop retries, so it is off.
+	FastStop bool `json:"fast_stop"`
 	// RadioNames are channel-name words that mark a service as audio-only
 	// before it is ever tried (see radio.go). Absent: the built-in Australian
 	// list. [] relies on learning alone.
@@ -68,6 +89,9 @@ func defaultConfig() Config {
 		GuideRefreshHours: 24,
 		NTPServer:         "pool.ntp.org",
 		WarmSeconds:       90,
+		MinFreeGB:         5,
+		MaxStreamHours:    0,
+		PrunePMT:          true,
 		RadioNames:        append([]string(nil), defaultRadioNames...),
 	}
 }
@@ -123,6 +147,12 @@ func (c Config) validate() error {
 	if c.WarmSeconds < 0 || c.WarmSeconds > 3600 {
 		return fmt.Errorf("warm_seconds %d out of range 0..3600", c.WarmSeconds)
 	}
+	if c.MaxStreamHours < 0 || c.MaxStreamHours > 168 {
+		return fmt.Errorf("max_stream_hours %d out of range 0..168", c.MaxStreamHours)
+	}
+	if c.MinFreeGB < 0 || c.MinFreeGB > 1000 {
+		return fmt.Errorf("min_free_gb %d out of range 0..1000", c.MinFreeGB)
+	}
 	if c.GuideRefreshHours < 0 || c.GuideRefreshHours > 168 {
 		return fmt.Errorf("guide_refresh_hours %d out of range 0..168", c.GuideRefreshHours)
 	}
@@ -140,5 +170,28 @@ func saveConfig(path string, cfg Config) error {
 		return err
 	}
 	buf = append(buf, '\n')
-	return writeFileSync(path, buf, 0o644)
+	if err := writeFileSync(path, buf, 0o644); err != nil {
+		return err
+	}
+	// Keep a copy of the last config that validated. The menu writes this file
+	// on every change; if a later write is interrupted, start-up falls back to
+	// this rather than refusing to run (a daemon that will not boot is a
+	// house with no television).
+	_ = writeFileSync(path+".good", buf, 0o644)
+	return nil
+}
+
+// loadConfigOrLastGood reads the live config, then the saved good copy, then
+// the defaults. It returns the config that was used plus the reason the live
+// file could not be read ("" when it was fine), so the caller can log it.
+func loadConfigOrLastGood(path string) (Config, error) {
+	cfg, err := loadConfig(path)
+	if err == nil {
+		return cfg, nil
+	}
+	first := err
+	if good, gerr := loadConfig(path + ".good"); gerr == nil {
+		return good, fmt.Errorf("%v (using %s.good)", first, path)
+	}
+	return defaultConfig(), fmt.Errorf("%v (using built-in defaults)", first)
 }

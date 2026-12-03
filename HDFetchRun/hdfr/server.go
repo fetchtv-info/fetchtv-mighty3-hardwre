@@ -25,6 +25,35 @@ var assets = map[string]string{
 	"/index.html": "text/html; charset=utf-8",
 }
 
+// pvrFreeBytes reports free space on the volume the recorder writes to, in
+// bytes. Used to bound warm recorders, which write a live stream continuously.
+func pvrFreeBytes() (uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(pvrDir, &st); err != nil {
+		return 0, err
+	}
+	return st.Bavail * uint64(st.Bsize), nil
+}
+
+// pvrFreeGB is the free space on the PVR volume in gigabytes, -1 when it
+// cannot be read (a missing mount reports as an error, not as zero space).
+func pvrFreeGB() float64 {
+	free, err := pvrFreeBytes()
+	if err != nil {
+		return -1
+	}
+	return float64(free) / (1 << 30)
+}
+
+// pvrLow reports whether the volume is under the warm-recorder floor.
+func pvrLow(minGB int) bool {
+	if minGB <= 0 {
+		return false
+	}
+	free, err := pvrFreeBytes()
+	return err == nil && free < uint64(minGB)<<30
+}
+
 // pvrDir is where the vendor recorder writes: /mnt/usb1 is the internal SATA
 // disk, and <name>.mpg / .mda / .nav are one recording.
 const pvrDir = "/mnt/usb1/PVR"
@@ -89,15 +118,17 @@ func dirBytes(dir string) int64 {
 // page's debug/status endpoints; the HDHomeRun endpoints arrive in phase 3.
 func serveHTTP(root string) error {
 	cfgPath := filepath.Join(root, "config.json")
-	cfg, err := loadConfig(cfgPath)
-	if err != nil {
-		return err
-	}
+	// Never refuse to boot over a corrupt config: the box has no other way to
+	// serve TV, and the menu can leave a half-written file behind.
+	cfg, cfgErr := loadConfigOrLastGood(cfgPath)
 	log, err := newLogger(filepath.Join(root, "logs"), cfg.LogMaxBytes, cfg.LogKeep)
 	if err != nil {
 		return err
 	}
 	defer log.Close()
+	if cfgErr != nil {
+		log.Printf("config: %v", cfgErr)
+	}
 
 	started := time.Now()
 	pidPath := filepath.Join(root, "logs", "hdfrd.pid")
@@ -130,6 +161,11 @@ func serveHTTP(root string) error {
 	go guide.Loop()
 
 	hd := registerHdhr(mux, cmds, log, cfgPath, root, cfg.HTTPPort, guide)
+	// Network discovery (udp/65001 + SSDP) was removed 2026-12-03: TVH 4.3
+	// crashes on a discovery-only emulator because it calls libhdhomerun's
+	// getset /sys/model over TCP 65001 and dereferences the resulting NULL,
+	// Jellyfin ignores the reply, and the tuner is added by address anyway.
+	// See the hdhomerun-emulation skill for the protocol if it is revisited.
 
 	mux.HandleFunc("/ui/", func(w http.ResponseWriter, r *http.Request) {
 		serveFile(root, "index.html", "text/html; charset=utf-8", w)
@@ -141,6 +177,50 @@ func serveHTTP(root string) error {
 			serveFile(root, strings.TrimPrefix(p, "/"), ct, w)
 		})
 	}
+
+	// /api/health.json is the same probe with detail: what every diagnosis in
+	// this project has needed - tuners free, PVR headroom, the last failure,
+	// and each stream's file and age.
+	mux.HandleFunc("/api/health.json", func(w http.ResponseWriter, r *http.Request) {
+		cur := hd.cfg()
+		free, ferr := pvrFreeBytes()
+		freeGB := -1.0
+		if ferr == nil {
+			freeGB = float64(free) / (1 << 30)
+		}
+		ok := true
+		var problems []string
+		if ferr != nil {
+			ok = false
+			problems = append(problems, "pvr volume unreadable: "+ferr.Error())
+		} else if cur.MinFreeGB > 0 && freeGB < float64(cur.MinFreeGB) {
+			problems = append(problems, "pvr free space below min_free_gb")
+		}
+		if hd.cfgError() != "" {
+			problems = append(problems, "config: "+hd.cfgError())
+		}
+		if !hd.lockResponsive(2 * time.Second) {
+			ok = false
+			problems = append(problems, "stream state lock is stuck")
+		}
+		writeJSON(w, map[string]any{
+			"ok":           ok,
+			"problems":     problems,
+			"uptime_s":     int(time.Since(started).Seconds()),
+			"version":      version,
+			"device_id":    cur.DeviceID,
+			"tuners_total": tunerCount,
+			"tuners_free":  hd.freeTuners(),
+			"streams":      hd.streamHealth(),
+			"pvr_free_gb":  freeGB,
+			"min_free_gb":  cur.MinFreeGB,
+			"max_stream_h": cur.MaxStreamHours,
+			"config_error": hd.cfgError(),
+			"last_error":   hd.lastError(),
+			"boot_count":   bootCount(),
+			"guide":        hd.guide.Status(),
+		})
+	})
 
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
@@ -155,11 +235,10 @@ func serveHTTP(root string) error {
 
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		// Read the config per request: the menu can change "debug" at runtime,
-		// and the address appears only after DHCP.
-		cur, err := loadConfig(cfgPath)
-		if err != nil {
-			cur = cfg
-		}
+		// and the address appears only after DHCP. hd.cfg keeps the last good
+		// values while the file is mid-rewrite and records why, so this page
+		// reports the failure instead of silently showing defaults.
+		cur := hd.cfg()
 		ip := firstIPv4()
 		if ip == "" {
 			ip = "no address yet"
@@ -182,6 +261,10 @@ func serveHTTP(root string) error {
 			"tuner_warning": hd.tunerWarningText(),
 			"viewing_lcn":   hd.viewingInfo(),
 			"log_bytes":     dirBytes(filepath.Join(root, "logs")),
+			"max_stream_h":  cur.MaxStreamHours,
+			"pvr_free_gb":   pvrFreeGB(),
+			"pvr_low":       pvrLow(cur.MinFreeGB),
+			"config_error":  hd.cfgError(),
 		}
 		writeJSON(w, state)
 	})
@@ -294,6 +377,29 @@ func serveHTTP(root string) error {
 
 	// Debug-harness toggle. Reachable from the box itself always (the menu uses
 	// it); from the LAN only while the harness is enabled.
+	// /api/config writes one setting at a time and validates the whole file, so
+	// the on-box menu cannot leave a config the daemon would refuse to load.
+	mux.HandleFunc("/api/config", controlGuard(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		cur := hd.cfg()
+		if v := r.URL.Query().Get("max_stream_hours"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				http.Error(w, "max_stream_hours: not a number", http.StatusBadRequest)
+				return
+			}
+			cur.MaxStreamHours = n
+		}
+		if err := saveConfig(cfgPath, cur); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "max_stream_h": hd.cfg().MaxStreamHours})
+	}))
+
 	mux.HandleFunc("/api/debug", func(w http.ResponseWriter, r *http.Request) {
 		cur, err := loadConfig(cfgPath)
 		if err != nil {

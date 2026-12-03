@@ -16,6 +16,7 @@ XMLTV guide and a read-only TVHeadend-compatible API. Phases: 0-3 the tuner surf
 |---|---|
 | `/discover.json` | `ModelNumber` `HDHR-4DT` (deliberately not `hdtc`), `TunerCount` 3, `BaseURL`/`LineupURL` built from the request's `Host` |
 | `/lineup.json` | the page's channel list as `{GuideNumber, GuideName, URL, HD}`; URL is `http://<host>/auto/v<lcn>` |
+| `/lineup_status.json` | `ScanInProgress 0`, `ScanPossible 1`, `Source Antenna` — the probe Plex and Jellyfin ask when a tuner is added |
 | `/auto/v<lcn>` | starts a recording of that LCN on any free tuner, tails the recorder's `.mpg` and writes `video/mp2t` until the client goes away, then stops the recording and removes it through the vendor PVR index |
 | `/tuner<N>/v<lcn>` | the same, on slot N (0-2): one viewer per slot, and a new request replaces what the slot was showing (see *Stream resilience*) |
 
@@ -52,6 +53,7 @@ on a timer and serves it to the media server. Nothing else has to be running on 
 | `/api/guide` | cache status: path, size, when it was fetched, last error, whether a refresh is running |
 | `/api/guide` (POST) | start a refresh now; the on-box menu's *Refresh guide* item calls this |
 | `/api/cities`, `/api/guide/city?name=…` | the built-in city table and the setter the menu's *Guide city* picker uses |
+| `/api/config?max_stream_hours=N` | POST-only setting write used by the menu; validates the whole config before saving |
 
 Two operational endpoints:
 
@@ -95,11 +97,12 @@ composited *behind* it — anything drawn shows as an overlay on live TV.
 | OK / Menu | open the menu | activate item |
 | Back / Exit | hide the OSD | close the menu |
 
-Menu rows: the Jellyfin, IPTV playlist, XMLTV guide and TVH API URLs (taken live from
-`/api/state`, so they follow the DHCP lease), stored channel count, **Scan for channels** (asks
-for confirmation), **Refresh guide**, **Guide city**, **Debug harness on/off**, tuned channels,
-what the box itself is showing, **Recording tuners** (`ok`, or a stuck-tuner warning), boot count
-and version.
+Menu rows: the Jellyfin, IPTV playlist and XMLTV guide URLs (taken live from `/api/state`, so
+they follow the DHCP lease), stored channel count, **Scan for channels** (asks for confirmation),
+**Refresh guide**, **Guide city**, **Stream Limit (h)** (`no limit`, 1, 2, 4, 6, 8, 12, 24, 48 —
+writes `max_stream_hours` through `POST /api/config`, which validates the whole file),
+**Debug harness on/off**, tuned channels, what the box itself is showing, **Recording tuners**
+(`ok`, or a stuck-tuner warning), boot count and version.
 Rows marked `*` are actionable; info rows are not selectable.
 
 Behaviour worth knowing:
@@ -342,6 +345,40 @@ handle ownership fixed it is not needed for clean switching (20/20 measured with
 it at 0 and at 10); it only makes switching *back* to the previous channel
 instant, at the cost of a tuner. EXPERIMENTAL. Don't use it.
 
+`prune_pmt` (config, default on) advertises only video/audio/subtitle streams in
+the PMT we serve and stops forwarding the rest. Some multiplexes carry DSM-CC
+data carousels (`stream_type` 0x0B/0x0C, MHEG/HbbTV) and SL streams (0x12) that
+no linear player needs; ffprobe cannot classify them, and Jellyfin's probe
+dereferences a nullable aspect ratio on them and throws. With no MediaInfo it
+abandons direct play and falls back to `-analyzeduration 3s -probesize 1G`, which
+is what made 9GemHD's cold start ~35 s instead of ~6 s (measured 2026-12-03).
+Channels with nothing to prune are served byte-identically. The rule is a
+stream-type allow-list in `pmt.go`, not a per-channel table.
+
+`max_stream_hours` (config, default `0` = no limit) ends a stream that has been
+open longer than that. One stream writes about 14 GB/h, so a client left on over
+a weekend fills the PVR; measured from the moment the tuner was taken, and the
+stop is the normal one (recorder stopped, file deleted through the index). The
+reaper also ends any stream when the PVR drops below `min_free_gb`, so the disk
+floor protects a viewer who is already watching, not just the warm path.
+
+`min_free_gb` (config, default 5, `0` disables) bounds that cost: a warm
+recorder writes a live transport stream continuously — measured 4 MB/s, about
+14 GB/h — so an idle evening can eat 100 GB of a volume the recorder and the
+vendor's PVR index both need. Below the floor the recorder is released instead
+of held, logged once every 30 minutes, and `/api/state` reports `pvr_free_gb`
+plus `pvr_low` so a nearly full volume is visible before it costs a recording.
+
+A config file that does not parse never reverts silently. The running daemon
+keeps the last good values, logs the reason once, and reports it in
+`/api/state` as `config_error`; start-up falls back to `config.json.good`
+(written beside the config by every menu save) and only then to built-in
+defaults, because a daemon that refuses to boot is a house with no television.
+Verified on the box: with a truncated `config.json`, `/lineup.json` still served
+`guide_offset` 250 and a restart logged
+`(using /root/HDFR/config.json.good)` and came up serving.
+
+
 ## TVHeadend-compatible API (phase 6)
 
 Kind of. Unfinshed. It's parked at the moment. 
@@ -398,12 +435,32 @@ What protects the box from a bad day:
 Deploying a UI or binary change no longer needs a power cycle: `hdfrd -stop`, copy, restart, then
 `curl "/api/cmd?cmd=reload"` to make the page pick up new `app.js`.
 
+## Discovery: tried, removed (2026-12-03)
+
+Network discovery was implemented and then taken out. It is recorded here so the
+next person does not repeat it:
+
+- **udp/65001** (SiliconDust) answered correctly — verified from a second host,
+  unicast and broadcast, valid CRC, right device id and tuner count — and both
+  TVHeadend and a client at 10.1.1.143 saw the device.
+- **TVHeadend 4.3 crashes on it.** TVH does not use HTTP for its HDHomeRun
+  input: after discovery it calls libhdhomerun's `hdhomerun_device_get_model_str`,
+  which is a TCP 65001 getset for `/sys/model`. No answer means no model string,
+  and TVH then runs `strstr(NULL, "_atsc")` with no NULL check — SIGSEGV at
+  `0xcc` on every 15 s sweep, right after `Found HDHomerun device …`. A rebuild
+  does not help; the fault is in TVH's own device-create path.
+- Making it useful for TVH means implementing libhdhomerun's control protocol
+  *and* its RTP/UDP stream — a second streaming path beside the HTTP recorder
+  path, for no gain over adding the box by address or as an IPTV M3U.
+
 ## Endpoints
 
 | path | what it is |
 |---|---|
+| `/api/health.json` | structured health: `ok`, `problems[]`, `tuners_free/total`, each stream's `lcn`/`file`/`id`/`age_s`/`bytes`, `pvr_free_gb`, `config_error`, `last_error`, guide status |
 | `/discover.json` | HDHomeRun discovery document |
 | `/lineup.json` | HDHomeRun channel list (URL = `/auto/v<lcn>`) |
+| `/lineup_status.json` | scan state for tuner setup (always "finished"; the vendor scan owns the list) |
 | `/auto/v<lcn>` | any free tuner: lock that channel and stream MPEG-TS |
 | `/tuner<N>/v<lcn>` | slot N (0-2): one viewer, a new request replaces the slot's stream |
 | `/` | the stream itself, for clients that lock then read the device root (exact path only) |
