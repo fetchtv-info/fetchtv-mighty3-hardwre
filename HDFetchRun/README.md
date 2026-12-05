@@ -6,7 +6,9 @@ streaming video players can use for live TV.
 The box has four tuners, one dedicated to Live TV and three for network play. Tuners tune to Multiplexes and
 several streams on the same multiplex consumes only the single tuner. Tested with 10 concurrent streams so far.
 
-![VLC x9](images/videowall.gif) ![HDFRUI](images/hdfrui.gif) ![Jellyfin](images/jellyfin.gif) 
+| 9 VLC Streams, 3 Muxes, 3 Tuners | Web Status UI | Jellyfin LiveTV |
+|---|---|---
+| <img src="images/videowall.gif" width="260"> | <img src="images/hdfrui.gif" width="260"> | <img src="images/jellyfin.gif" width="260"> |
 
 Written in Go (daemon) and C (tuner sidecar). MIT licensed.
 
