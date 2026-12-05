@@ -55,7 +55,7 @@ if ($Clean)      { $pyArgs += "--clean" }
 if ($SkipVerify) { $pyArgs += "--skip-verify" }
 
 $command = "cd " + ($linuxPath -replace "'", "'\''") + " && python3 " + ($pyArgs -join " ")
-Write-Host "==> wsl $LinuxPath: $command" -ForegroundColor Cyan
+Write-Host "==> wsl $linuxPath: $command" -ForegroundColor Cyan
 
 & wsl.exe @wslArgs -e bash -lc $command
 exit $LASTEXITCODE
