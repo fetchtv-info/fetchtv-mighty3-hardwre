@@ -1,5 +1,11 @@
 # Add HDFR to Jellyfin
 
+Some background:
+
+When added as an HDHomeRun tuner, Jellyfin will request and discover the available channels. It is expected that a single
+Jellyfin server could ask for several simultaneous streams (multiple users, recording while watching, etc), so HDFR will
+try to automatically allocate tuners from the pool in the most efficient way.
+
 ## LiveTV Tuner
 
 - Browse to the Dashboard -> Live TV -> Add Tuner Device
