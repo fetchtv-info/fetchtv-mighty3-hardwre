@@ -93,26 +93,33 @@ removes itself cleanly. Both scripts run **on the device** as root, with the sta
 `/tmp/hdfr-stage`:
 
 ```sh
-# copy the build output to the device first, e.g.
-scp -r build/hdfr/* root@<box>:/tmp/hdfr-stage/
-
-# on the device
-sh /tmp/hdfr-stage/install.sh /tmp/hdfr-stage
+# Stage the files - run this from the HDFetchRun directory.
+# Substitute the IP of the target Set Top Box and port.
+python3 tools/hdfrctl.py -TargetHost 10.1.2.3 -TargetPort 2323
 ```
 
-`install.sh` is safe to re-run: it backs up the vendor launcher once, keeps any existing
-`config.json`, checks the daemon's own configuration, then writes the boot hook so the daemon starts
-on the next boot. `uninstall.sh` puts the vendor launcher back.
+The script will try to connect to the box and establish state:
 
-The tuner sidecar is not installed by `install.sh` — it is copied to `/root/HDFR/hdpump` and started
-by the daemon on the first stream request, so it can be updated on its own:
+```
+  box 10.1.1.94:2323
+    installed  no
+    build      10 files, hdfrd b60ac29a
+    staged     none
 
-```sh
-scp build/recpump/hdpump root@<box>:/root/HDFR/hdpump
+  1 stage   2 install   3 uninstall   0 exit
+  >
 ```
 
-Restart the daemon (or the box) after replacing `hdfrd`; the sidecar is replaced by killing the
-running one and letting the daemon respawn it on the next play.
+Press **1** to stage the files. They will be copied over to /tmp/hdfr-stage.
+Staging will try and stand up a temporary HTTP server and pull the files from the box. If this fails, the files
+will be pushed over telnet using base64 encoding. In this case it'll take a couple of minutes.
+
+To install, press **2**. The staged install script and files will be put into place after some checks
+and backup of any files it changes.
+
+Uninstall can be performed pressing **3** (files need to be staged first).
+
+**Reboot / Power Cycle** the box to start HDFR.
 
 See `hdfr/README.md` for the daemon's endpoints, configuration and on-box behaviour, and
 `recpump/README.md` for the tuner side.
