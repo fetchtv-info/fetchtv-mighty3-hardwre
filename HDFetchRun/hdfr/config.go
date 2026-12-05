@@ -12,17 +12,23 @@ import (
 // Config is the whole operator-visible surface of HDFR. Anything not here is a
 // constant in the code, on purpose: a small config is easier to audit.
 type Config struct {
-	HTTPPort     int    `json:"http_port"`
+	HTTPPort int `json:"http_port"`
+	// UIPort serves the admin page (status + LCN editor) on its own listener.
+	// 8080 is the tuner's port and its root is a video stream, so the page
+	// cannot live there; 80 belongs to the vendor's web server.
+	UIPort       int    `json:"ui_port"`
 	FriendlyName string `json:"friendly_name"`
 	DeviceID     string `json:"device_id"`
 	LogMaxBytes  int64  `json:"log_max_bytes"`
 	LogKeep      int    `json:"log_keep"`
 	Debug        bool   `json:"debug"`
 	// GuideOffset is added to the LCN to form the GuideNumber in /lineup.json.
-	// It exists because media servers key channels by number: if another tuner
-	// already uses the LCNs (an IPTV lineup numbered 1-83, say), the channels
-	// collide and ours are the ones that disappear. Playback URLs are unaffected
-	// - the offset only changes the number clients see.
+	// 0 (the default) advertises the LCN as the number clients see. It exists
+	// because media servers key channels by number: if another tuner already uses
+	// the LCNs (an IPTV lineup numbered 1-83, say), the numbers collide and ours
+	// are the ones that disappear. Playback URLs are unaffected - the offset only
+	// changes the number clients see, so changing it renumbers every channel in
+	// every media server that already scanned this tuner.
 	GuideOffset int `json:"guide_offset"`
 	// GuideURL is the XMLTV feed HDFR downloads for the EPG, and
 	// GuideRefreshHours is how stale it may get before a refresh. An empty URL
@@ -51,6 +57,17 @@ type Config struct {
 	// forwarding the rest (DSM-CC data carousels and SL streams that no player
 	// needs). Off by default: it rewrites what every client sees.
 	PrunePMT bool `json:"prune_pmt"`
+	// StreamSource picks where live TS comes from: "recorder" (default) tails
+	// the vendor's recording file, "recpump" streams straight off the tuner
+	// through hdpump. The recpump path costs no recording tuner and starts in
+	// about a second instead of waiting for the box to open a file.
+	StreamSource string `json:"stream_source"`
+	// HdpumpURL is the loopback address of the tuner sidecar used when
+	// StreamSource is "recpump".
+	HdpumpURL string `json:"hdpump_url"`
+	// DVBandwidth is the channel width in MHz passed to hdpump. Australian
+	// DVB-T is 7 MHz everywhere the box is sold.
+	DVBandwidth int `json:"dv_bandwidth"`
 	// MaxStreamHours ends a stream that has been open this long, so a viewer
 	// left on (or a client that never disconnects) cannot fill the PVR over a
 	// weekend: one stream writes ~14 GB/h. 0 disables the limit.
@@ -77,6 +94,8 @@ var hex8 = regexp.MustCompile(`^[0-9A-Fa-f]{8}$`)
 func defaultConfig() Config {
 	return Config{
 		HTTPPort:     8080,
+		UIPort:       8081,
+		GuideOffset:  0,
 		FriendlyName: "FetchTV M616T",
 		DeviceID:     "1064B1A0",
 		LogMaxBytes:  256 * 1024,
@@ -92,6 +111,11 @@ func defaultConfig() Config {
 		MinFreeGB:         5,
 		MaxStreamHours:    0,
 		PrunePMT:          true,
+		// Recorder stays the default: the recpump path ships when its switch
+		// test passes, not before.
+		StreamSource: "recorder",
+		HdpumpURL:    "http://127.0.0.1:9990",
+		DVBandwidth:  7,
 		RadioNames:        append([]string(nil), defaultRadioNames...),
 	}
 }
@@ -143,6 +167,21 @@ func (c Config) validate() error {
 	}
 	if c.GuideURL != "" && !strings.HasPrefix(c.GuideURL, "http://") && !strings.HasPrefix(c.GuideURL, "https://") {
 		return fmt.Errorf("guide_url %q must start with http:// or https://", c.GuideURL)
+	}
+	switch c.StreamSource {
+	case "", "recorder":
+	case "recpump":
+		if c.HdpumpURL == "" {
+			return errors.New("hdpump_url is required when stream_source is recpump")
+		}
+		if !strings.HasPrefix(c.HdpumpURL, "http://") {
+			return fmt.Errorf("hdpump_url %q must start with http://", c.HdpumpURL)
+		}
+		if c.DVBandwidth != 6 && c.DVBandwidth != 7 && c.DVBandwidth != 8 {
+			return fmt.Errorf("dv_bandwidth %d must be 6, 7 or 8", c.DVBandwidth)
+		}
+	default:
+		return fmt.Errorf("stream_source %q must be recorder or recpump", c.StreamSource)
 	}
 	if c.WarmSeconds < 0 || c.WarmSeconds > 3600 {
 		return fmt.Errorf("warm_seconds %d out of range 0..3600", c.WarmSeconds)
