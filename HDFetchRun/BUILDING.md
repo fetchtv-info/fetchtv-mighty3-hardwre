@@ -34,12 +34,16 @@ go version
 The sidecar links against the target's libc, so six files must come from a working box. They are
 proprietary and are deliberately not in this repository. Copy them into `vendor/`:
 
-    vendor/libc.so.6
-    vendor/libpthread.so.0
-    vendor/libdl.so.2
-    vendor/libm.so.6
-    vendor/librt.so.1
-    vendor/ld-linux-armhf.so.3
+**NOTE** Check you are copying the original file, then rename it. You might find 0-byte stub files, so check the size.
+
+| original file | copy into vendor/ and rename |
+|---|---|
+| ld-2.18-2013.10.so | ld-linux-armhf.so.3 |
+| libc-2.18-2013.10.so | libc.so.6 |
+| libpthread-2.18-2013.10.so | libpthread.so.0 |
+| libdl-2.18-2013.10.so | libdl.so.2 |
+| libm-2.18-2013.10.so | libm.so.6 |
+| librt-2.18-2013.10.so | librt.so.1 |
 
 `vendor/README.md` explains where they live on the device and why a host libc cannot be used.
 The build stops with a list of anything missing.
