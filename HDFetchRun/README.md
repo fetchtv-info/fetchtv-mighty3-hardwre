@@ -3,9 +3,14 @@
 HDFR turns a **FetchTV M616T** set-top box into a network TV tuner that Jellyfin, VLC, Plex (untested) and other
 streaming video players can use for live TV.
 
-The box has four tuners, one dedicated to Live TV and three for network play.
+The box has four tuners, one dedicated to Live TV and three for network play. Tuners tune to Multiplexes and
+several streams on the same multiplex consumes only the single tuner. Tested with 10 concurrent streams so far.
+
+![VLC x9](images/videowall.gif) ![HDFRUI](images/hdfrui.gif) ![Jellyfin](images/jellyfin.gif) 
 
 Written in Go (daemon) and C (tuner sidecar). MIT licensed.
+
+
 
 ## What it does
 
