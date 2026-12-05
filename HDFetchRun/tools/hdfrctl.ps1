@@ -53,7 +53,7 @@ if ($LASTEXITCODE -ne 0 -or -not $linuxPath) {
     Fail "could not translate '$winPath' to a WSL path."
 }
 
-$pyArgs = @("tools/hdfrctl.py")
+$pyArgs = @("hdfrctl.py")
 if ($TargetHost) { $pyArgs += @("--host", $TargetHost) }
 if ($TargetPort -gt 0) { $pyArgs += @("--port", "$TargetPort") }
 if ($Action) { $pyArgs += @("--action", $Action) }
