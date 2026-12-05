@@ -166,6 +166,10 @@ type hdhr struct {
 	// on it replaces the stream it holds (see serveTuner).
 	slots   [tunerCount]*slotHold
 	viewing Channel // what the box itself is tuned to (reported by the page)
+
+	// learn fills the program map on a box that has never played anything;
+	// see learn.go.
+	learn *learnState
 }
 
 type liveStream struct {
@@ -308,6 +312,7 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 		streams: map[string]*liveStream{}, recGate: make(chan struct{}, 1),
 		progs: loadProgramMap(root), aliases: loadAliases(root), overrides: loadOverrides(root),
 		audio: loadAudioOnly(root),
+		learn: loadLearnState(root),
 		noFileN: map[string]int{}}
 	h.recOKPath = filepath.Join(root, "state", "recorder-ok.txt")
 	h.loadRecorderOK()
@@ -316,6 +321,10 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 	}
 	go h.reapStaleStreams()
 	h.loadChannels()
+	// A box that has never played anything has no program numbers; learn them
+	// once, in the background, so the recpump engine can serve every channel
+	// without each one having to be watched first.
+	go h.learnAfterBoot()
 
 	// The page owns the channel list (only it can read the tuner), so it posts
 	// it here and /lineup.json serves from this cache.

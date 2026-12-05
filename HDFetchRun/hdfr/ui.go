@@ -47,6 +47,9 @@ func startUI(hd *hdhr, log *Logger, started time.Time) {
 	mux.HandleFunc("/api/ui/radio-off", func(w http.ResponseWriter, r *http.Request) {
 		hd.handleUIRadioOff(w, r)
 	})
+	mux.HandleFunc("/api/ui/learn", func(w http.ResponseWriter, r *http.Request) {
+		hd.handleUILearn(w, r)
+	})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort("0.0.0.0", strconv.Itoa(port)),
 		Handler:           mux,
@@ -98,7 +101,20 @@ func (h *hdhr) uiState(started time.Time) map[string]any {
 		"guide_offset":  cur.GuideOffset,
 		"groups":        groups,
 		"enabled":       enabled,
+		"learn":         h.learnSnapshot(),
+		"recorder_streams": h.recorderStreams(),
 	}
+}
+
+// handleUILearn starts the learn pass from the admin page: the same pass the box
+// runs by itself after its first boot.
+func (h *hdhr) handleUILearn(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	started := h.startLearn("admin page")
+	writeJSON(w, map[string]any{"ok": true, "started": started, "learn": h.learnSnapshot()})
 }
 
 type lcnChange struct {

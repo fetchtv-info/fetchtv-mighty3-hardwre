@@ -99,6 +99,38 @@ channel. On the second, the LCN goes into `state/audio-only.json`, is dropped fr
 `unrecordable`. A scan that moves the channel to a different multiplex clears the verdict (the old
 observation no longer applies), and deleting the state file retries everything.
 
+### Learning the program map
+
+`state/programs-pmt.json` maps LCN -> program number, and only the recorder can
+write it: the number is read from the PMT of a recording the daemon started, and
+the vendor is what says which service an LCN means. On a fresh install the file is
+empty, so the recpump engine has nothing to ask the sidecar for and every first
+play falls back to the recorder. That works, but it makes a new box look broken
+until each channel has been watched once - the LCN editor says "program not
+learned" and, because `slots` only reports sidecar sessions, the status page says
+"no streams" while the recorder is in fact streaming.
+
+So the box learns by itself, once, after its first boot: 75 s after the daemon
+starts it queues every advertised channel that has no program number, records each
+one in turn (one tuner, ~4 s a channel) and stops it again. A channel that cannot
+be recorded - the ABC radio service on LCN 25 is the local example - fails the
+same way a viewer would and is dropped from the lineup by the two-strike rule.
+`learnBootAttempts` caps this at three boots, so a box with a stuck recorder does
+not keep taking a tuner for ever; after that the editor's **Learn unmapped** button
+does it by hand. Both report through `/api/state` -> `learn` (running, done, total,
+learned, failed, unmapped, attempts, last_run) and `state/learn.json` remembers the
+attempts.
+
+Measured on 10.1.1.94 (fetch M616T, 51 services, 26 advertised, empty map): pass
+started 75 s after launch, 25 of 26 learned in 1 m 45 s, LCN 25 failed and was
+dropped from the lineup on its second attempt. The lineup was fully playable with
+no channel having been watched.
+
+While the recpump engine is configured but a channel is still being served by the
+recorder (a first play, or a learn run), those streams appear in `/api/state` as
+`recorder_streams` and on the status page as "Recorder path" - the tuner cards show
+sidecar sessions only, so without this the page looked idle while bytes flowed.
+
 ### Sidecar lifecycle
 
 `hdpump` is started on demand, and the start path is single-flight: it waits for `/status` before

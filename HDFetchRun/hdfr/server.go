@@ -269,6 +269,8 @@ func serveHTTP(root string) error {
 			"config_error":  hd.cfgError(),
 			"aliases":       hd.aliasInfo(),
 			"unrecordable":  hd.audio.list(),
+			"learn":         hd.learnSnapshot(),
+			"recorder_streams": hd.recorderStreams(),
 		}
 		writeJSON(w, state)
 	})
