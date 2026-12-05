@@ -216,13 +216,60 @@ class Shell:
             return m.group(1).strip()
         raise HDFRError(f"could not read {key} from the shell (rc={rc}): {out.strip()[:200]}")
 
-    def push(self, remote: str, data: bytes, timeout: float = 900.0) -> None:
-        encoded = base64.b64encode(data).decode()
-        body = "\n".join(encoded[i : i + 76] for i in range(0, len(encoded), 76))
-        script = f"base64 -d > {remote} <<'__HDFRCTL_B64__'\n{body}\n__HDFRCTL_B64__"
-        rc, out = self.run(script, timeout)
+    def encoder(self) -> str:
+        """How this shell can be given binary: base64, hex or octal.
+
+        Not every busybox ships base64 (measured: 1.21 without the applet), but its
+        printf understands hex ('\\x41') and octal ('\\101') escapes, so hex is the
+        fallback and octal the last resort. Each is verified by writing one byte and
+        counting it.
+        """
+        cached = getattr(self, "_enc", None)
+        if cached:
+            return cached
+        if self.probe("B64", "command -v base64 || echo none") not in ("", "none"):
+            self._enc = "base64"
+        elif self.probe("B64B", "busybox base64 </dev/null >/dev/null 2>&1; echo $?") == "0":
+            self._enc = "busybox-base64"
+        elif self.probe("HEX", "printf '\\x41' > /tmp/.hdfrctl_p; wc -c < /tmp/.hdfrctl_p; rm -f /tmp/.hdfrctl_p") == "1":
+            self._enc = "hex"
+        elif self.probe("OCT", "printf '%b' '\\101' > /tmp/.hdfrctl_p; wc -c < /tmp/.hdfrctl_p; rm -f /tmp/.hdfrctl_p") == "1":
+            self._enc = "octal"
+        else:
+            self._enc = "none"
+        return self._enc
+
+    def push(self, remote: str, data: bytes, timeout: float = 900.0) -> str:
+        enc = self.encoder()
+        if enc in ("base64", "busybox-base64"):
+            prefix = "busybox " if enc == "busybox-base64" else ""
+            encoded = base64.b64encode(data).decode()
+            body = "\n".join(encoded[i : i + 76] for i in range(0, len(encoded), 76))
+            script = f"{prefix}base64 -d > {remote} <<'__HDFRCTL_B64__'\n{body}\n__HDFRCTL_B64__"
+            rc, out = self.run(script, timeout)
+            if rc != 0:
+                raise HDFRError(f"pushing {remote} failed (rc={rc}): {out.strip()[-300:]}")
+            return enc
+        if enc == "none":
+            raise HDFRError("this shell has no base64 and no printf escapes - use --method http")
+        # Escapes are 4 characters per byte for hex, 4 for octal; send a slice at a
+        # time so the shell never has to hold a whole file in one command line.
+        chunk = 32768 if enc == "hex" else 24576
+        rc, _ = self.run(f": > {remote}")
         if rc != 0:
-            raise HDFRError(f"pushing {remote} failed (rc={rc}): {out.strip()[-300:]}")
+            raise HDFRError(f"cannot create {remote}")
+        for start in range(0, len(data), chunk):
+            part = data[start : start + chunk]
+            if enc == "hex":
+                escapes = "".join(f"\\x{b:02x}" for b in part)
+                cmd = f"printf '{escapes}' >> {remote}"
+            else:
+                escapes = "".join(f"\\{b:03o}" for b in part)
+                cmd = f"printf '%b' '{escapes}' >> {remote}"
+            rc, out = self.run(cmd, timeout=180)
+            if rc != 0:
+                raise HDFRError(f"pushing {remote} (offset {start}) failed (rc={rc}): {out.strip()[-200:]}")
+        return enc
 
     def close(self) -> None:
         try:
@@ -308,12 +355,13 @@ def cmd_stage(sh: Shell, man: dict[str, str], host: str, port: int, http_port: i
             transport = "telnet"
 
     if transport == "telnet":
-        have_b64 = sh.probe("B64", "command -v base64 || echo none")
-        if have_b64 in ("", "none"):
+        encoding = sh.encoder()
+        if encoding == "none":
             raise HDFRError(
-                "this box has no base64, which the telnet transport needs - "
+                "this shell has neither base64 nor working printf escapes - "
                 "run from a host the box can reach and use --method http"
             )
+        say(f"    encoding: {encoding}")
 
     try:
         staged: list[tuple[str, str, int]] = []
@@ -330,7 +378,7 @@ def cmd_stage(sh: Shell, man: dict[str, str], host: str, port: int, http_port: i
             local = md5_file(path)
             ok = remote == local
             staged.append((name, "ok" if ok else "MISMATCH", size))
-            say(f"    {'ok  ' if ok else 'BAD '} {name:<18} {human(size):>9}  {remote[:8]}")
+            say(f"    {'ok  ' if ok else 'BAD '} {name:<18} {human(size):>9}  {remote[:8]}  {transport}")
             if not ok:
                 raise HDFRError(f"{name} arrived corrupted (md5 {remote} != {local})")
     finally:
