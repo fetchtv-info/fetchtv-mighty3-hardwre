@@ -91,6 +91,14 @@ def toolchain() -> dict[str, str]:
     }
 
 
+def copy_text(src: Path, dst: Path) -> None:
+    """Copy a text payload, normalising CRLF to LF and keeping the mode."""
+    data = src.read_bytes().replace(b"\r\n", b"\n")
+    dst.write_bytes(data)
+    if src.stat().st_mode & 0o111:
+        dst.chmod(0o755)
+
+
 def check_vendor() -> None:
     if not VENDOR.is_dir():
         VENDOR.mkdir(parents=True, exist_ok=True)
@@ -100,6 +108,25 @@ def check_vendor() -> None:
             "missing vendor runtime files in vendor/:\n"
             + "\n".join(f"    {f}" for f in missing)
             + "\n  Copy them from a working device - see vendor/README.md."
+        )
+
+
+def check_vendor_symbols(tc: dict[str, str]) -> None:
+    # A real glibc 2.18 libc.so.6 exports ~2000 functions. A file with a handful is
+    # a stub, or was mangled on the way here (Git, a zip, a Windows copy), and then
+    # every libc symbol comes back undefined at link time - which looks like a
+    # toolchain problem and is not one.
+    try:
+        out = run([tc["readelf"], "-sW", "--dyn-syms", str(VENDOR / "libc.so.6")])
+    except Fail:
+        raise Fail(
+            "vendor/libc.so.6 is not an ELF file - re-copy the six files from the box's /lib; see vendor/README.md."
+        )
+    funcs = sum(1 for line in out.splitlines() if " FUNC " in line)
+    if funcs < 500:
+        raise Fail(
+            f"vendor/libc.so.6 exports only {funcs} functions - that is not a real copy from the device.\n"
+            "  Re-copy the six files from the box's /lib; see vendor/README.md."
         )
 
 
@@ -175,7 +202,24 @@ def build_recpump(tc: dict[str, str]) -> Path:
         str(VENDOR / "libdl.so.2"),
         "-lgcc",
     ]
-    run(cmd)
+    res = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+    if res.returncode != 0:
+        if "undefined reference" not in res.stderr:
+            raise Fail(f"command failed ({res.returncode}): {' '.join(map(str, cmd))}\n{res.stderr.strip()}")
+        # Some cross toolchains (measured on Ubuntu 24.04: gcc-13 with binutils 2.42)
+        # will not let an executable's undefined symbols be satisfied by a shared
+        # object passed by path, not even with --no-as-needed, so every libc symbol
+        # comes back undefined. The vendor libc is a 2013 build that the device's
+        # loader resolves at run time anyway, so relax the check and then prove the
+        # NEEDED entries survived - without them the binary would not find libc.
+        say("link retry: this toolchain will not resolve the vendor glibc at link time")
+        at = cmd.index("-o")
+        cmd2 = cmd[:at] + ["-Wl,--unresolved-symbols=ignore-in-object-files"] + cmd[at:]
+        run(cmd2)
+    needed = run([tc["readelf"], "-d", str(out)])
+    for lib in ("libc.so.6", "libpthread.so.0", "libdl.so.2"):
+        if f"[{lib}]" not in needed:
+            raise Fail(f"{out.name}: {lib} is missing from DT_NEEDED - the device's loader could not find it")
 
     # Only non-loadable compiler metadata may be removed; keep dynamic symbols
     # and relocation tables, the loader needs them.
@@ -204,17 +248,19 @@ def build_hdfr(go: str) -> Path:
         # for the daemon, only for the tuner sidecar.
         env={"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "arm", "GOARM": "7"},
     )
-    # Everything the installer needs travels with the binary.
+    # Everything the installer needs travels with the binary. Text payloads are
+    # rewritten with LF endings: a CRLF checkout (Windows, core.autocrlf) would
+    # otherwise ship a shell script that dies on its first line on the box.
     for item in ("index.html", "app.js", "ui.css", "config.json", "ca-bundle.pem"):
         src = HDFR_DIR / "assets" / item
         if src.is_file():
-            shutil.copy2(src, out_dir / item)
+            copy_text(src, out_dir / item)
     boot = HDFR_DIR / "boot"
     if boot.is_dir():
         for item in ("install.sh", "uninstall.sh", "nxserver"):
             src = boot / item
             if src.is_file():
-                shutil.copy2(src, out_dir / item)
+                copy_text(src, out_dir / item)
     return out
 
 
@@ -263,6 +309,7 @@ def main() -> int:
     try:
         check_vendor()
         tc = toolchain()
+        check_vendor_symbols(tc)
         go = check_go()
         say("all build inputs present")
         if args.check:

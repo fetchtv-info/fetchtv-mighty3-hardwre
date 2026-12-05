@@ -1,0 +1,14 @@
+# Line endings matter: these files are executed by the box's BusyBox shell, and a
+# CRLF copy fails on its first line ("set -u\r: not found"). Keep them LF in the
+# repository and in any checkout, including Windows with core.autocrlf=true.
+*.sh   text eol=lf
+*.py   text eol=lf
+*.ps1  text eol=lf
+*.md   text eol=lf
+*.json text eol=lf
+hdfr/boot/nxserver text eol=lf
+
+# Untouched: device libraries, certificates and compiled payloads.
+*.so*  binary
+*.pem  binary
+*.gz   binary

@@ -92,6 +92,14 @@ def manifest() -> dict[str, str]:
     return out
 
 
+TEXT_FILES = ("install.sh", "uninstall.sh", "nxserver", "config.json", "index.html", "app.js", "ui.css")
+
+
+def normalise(name: str, data: bytes) -> bytes:
+    """CRLF -> LF for the payloads the box executes or parses as text."""
+    return data.replace(b"\r\n", b"\n") if name in TEXT_FILES else data
+
+
 def human(n: float) -> str:
     for unit in ("B", "KB", "MB"):
         if n < 1024 or unit == "MB":
@@ -328,6 +336,13 @@ def cmd_stage(sh: Shell, man: dict[str, str], host: str, port: int, http_port: i
     if "install.sh" not in man:
         raise HDFRError("build/hdfr/install.sh is missing - run build.py first")
 
+    # Text payloads are normalised before they leave: a CRLF checkout produces a
+    # shell script that dies on its first line on the box ("set -u\r").
+    payload: dict[str, bytes] = {}
+    for name, path in man.items():
+        with open(path, "rb") as fh:
+            payload[name] = normalise(name, fh.read())
+
     rc, _ = sh.run(f"mkdir -p {STAGE} && rm -f {STAGE}/*")
     if rc != 0:
         raise HDFRError("could not create the stage directory on the box")
@@ -335,14 +350,12 @@ def cmd_stage(sh: Shell, man: dict[str, str], host: str, port: int, http_port: i
     transport = method
     base = ""
     httpd = None
+    workspace = None
     if method in ("auto", "http"):
         workspace = tempfile.mkdtemp(prefix="hdfr-stage-")
-        for name, path in man.items():
-            target = os.path.join(workspace, name)
-            try:
-                os.link(os.path.abspath(path), target)  # free when it works
-            except OSError:
-                shutil.copy2(path, target)
+        for name, data in payload.items():
+            with open(os.path.join(workspace, name), "wb") as fh:
+                fh.write(data)
         httpd = start_file_server(workspace, http_port)
         ip = local_address_towards(host, port)
         base = f"http://{ip}:{http_port}"
@@ -354,38 +367,44 @@ def cmd_stage(sh: Shell, man: dict[str, str], host: str, port: int, http_port: i
             say(f"    transport: http unreachable from the box (probe returned {code!r}), falling back to telnet")
             transport = "telnet"
 
-    if transport == "telnet":
-        encoding = sh.encoder()
-        if encoding == "none":
-            raise HDFRError(
-                "this shell has neither base64 nor working printf escapes - "
-                "run from a host the box can reach and use --method http"
-            )
-        say(f"    encoding: {encoding}")
-
     try:
-        staged: list[tuple[str, str, int]] = []
-        for name, path in sorted(man.items()):
-            size = os.path.getsize(path)
+        if transport == "telnet":
+            encoding = sh.encoder()
+            if encoding == "none":
+                raise HDFRError(
+                    "this shell has neither base64 nor working printf escapes - "
+                    "run from a host the box can reach and use --method http"
+                )
+            say(f"    encoding: {encoding}")
+
+        for name, data in sorted(payload.items()):
             if transport == "http":
                 rc, out = sh.run(f"{CURL} -fsS -m 240 -o {STAGE}/{name} {base}/{name}", timeout=300)
                 if rc != 0:
                     raise HDFRError(f"the box could not fetch {name}: {out.strip()[-200:]}")
             else:
-                with open(path, "rb") as fh:
-                    sh.push(f"{STAGE}/{name}", fh.read())
+                sh.push(f"{STAGE}/{name}", data)
             remote = sh.probe(f"MD5_{name.upper().replace('.', '_')}", f"md5sum {STAGE}/{name} | cut -d' ' -f1")
-            local = md5_file(path)
+            local = hashlib.md5(data).hexdigest()
             ok = remote == local
-            staged.append((name, "ok" if ok else "MISMATCH", size))
-            say(f"    {'ok  ' if ok else 'BAD '} {name:<18} {human(size):>9}  {remote[:8]}  {transport}")
+            say(f"    {'ok  ' if ok else 'BAD '} {name:<18} {human(len(data)):>9}  {remote[:8]}  {transport}")
             if not ok:
                 raise HDFRError(f"{name} arrived corrupted (md5 {remote} != {local})")
+
+        # A syntax check on the box catches a damaged or CRLF script here rather
+        # than half way through an install.
+        for name in ("install.sh", "uninstall.sh"):
+            if name in payload:
+                rc, out = sh.run(f"sh -n {STAGE}/{name}")
+                if rc != 0:
+                    raise HDFRError(f"{name} is not valid shell on the box: {out.strip()[-200:]}")
+
+        say(f"    staged {len(payload)} files in {STAGE}")
     finally:
         if httpd is not None:
             httpd.shutdown()
-
-    say(f"    staged {len(staged)} files in {STAGE}")
+        if workspace:
+            shutil.rmtree(workspace, ignore_errors=True)
 
 
 def cmd_install(sh: Shell, man: dict[str, str], start: bool, host: str) -> None:
