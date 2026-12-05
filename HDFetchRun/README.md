@@ -58,6 +58,7 @@ That produces a deployable tree in `build/`:
     build/recpump/   hdpump, the tuner sidecar
 
 Full instructions, including installing onto the box: **[BUILDING.md](BUILDING.md)**.
+
 Windows users run `.\build.ps1`, which does the same thing inside WSL2.
 
 ## How it fits together
@@ -106,84 +107,11 @@ with no dependencies at all. See [`docs/DESIGN.md`](docs/DESIGN.md).
 
 **Got root?**
 
-You will need root on the set top box already - refer to the Network Inject or UART instructions in ../tools.
+You will need root on the set top box already - refer to the Network Inject or UART instructions in [tools](/tools).
 
-This guide hosts the HDFR files using a python simple http server for convenience. Any HTTP server accessible by the box is fine.
-
-Definitions:
-**host** is your host/device hosting the files. Example host IP is 192.168.50.1
-**target** is the FetchTV set top box. Example target IP is 192.168.50.2
+Refer to [BUILDING.md](/BUILDING.md) for details on building and installing.
 
 
-**Step 1**
-
-**HOST**
-
-Enable a simple HTTP server
-
-```sh
-hermes@T410:~$ git clone https://github.com/fetchtv-info/fetchtv-mighty3-hardwre
-hermes@T410:~$ cd fetchtv-mighty3-hardwre/HDFetchRun/hdfr
-hermes@T410:~/fetchtv-mighty3-hardwre/HDFetchRun/hdfr$ python3 -m http.server 8080
-Serving HTTP on 0.0.0.0 port 8080 (http://0.0.0.0:8080/) ...
-```
-
-
-Connect to the Set top box on the root shell. We will stage HDFR in /tmp/hdrf-stage by using wget on the box.
-
-**TARGET**
-
-```sh
-cd /tmp
-mkdir hdfr-stage
-cd hdfr-stage
-wget -O /tmp/hdfr-stage/nxserver http://192.168.50.1:8080/boot/nxserver
-wget -O /tmp/hdfr-stage/install.sh http://192.168.50.1:8080/boot/install.sh
-
-wget -O /tmp/hdfr-stage/app.js http://192.168.50.1:8080/assets/app.js
-wget -O /tmp/hdfr-stage/ca-bundle.pem http://192.168.50.1:8080/assets/ca-bundle.pem
-wget -O /tmp/hdfr-stage/config.json http://192.168.50.1:8080/assets/config.json
-wget -O /tmp/hdfr-stage/index.html http://192.168.50.1:8080/assets/index.html
-wget -O /tmp/hdfr-stage/ui.css http://192.168.50.1:8080/assets/ui.css
-```
-
-Build and copy over your own hdhrd (details below) or if you trust random Internet people use the prebuilt one in the repo.
-
-```sh
-wget -O /tmp/hdfr-stage/hdfrd http://192.168.50.1:8080/hdfrd
-```
-
-
-Files are now staged. We will trigger the installer which will attempt to safely inject itself into the boot process. **If the box already has a custom nxserver wrapper, this script will replace it with the hdfr wrapper instead.**
-
-```sh
-sh-3.2# sh ./install.sh
-install: config check
-hdfrd: homepage_url http://127.0.0.1:8080/ui/ (changed)
-hdfrd 0.6.0-phase6-20261129
-install: writing boot hook (remount /usr rw)
--rwxr-xr-x    1 root     root          3460 Jan  1 01:16 nxserver
--rwxr-xr-x    1 root     root        860619 Jan  1 00:42 nxserver.real
-install: done - power-cycle to boot HDFR
-```
-
-
-**Uninstallation**
-
-Untested. But in theory you can copy over the uninstall script from ../boot, and it'll reverse the changes we made.
-
-`boot/uninstall.sh` restores the vendor launcher, puts `homepage_url` back and removes the tree.
-
-## Recovery without a working daemon
-
-telnet 2323 is started by the hook before anything that can fail, so it is always there:
-
-```sh
-mv /root/HDFR/hdfrd /root/HDFR/hdfrd.off     # disable; next boot is stock
-# or, to restore the config by hand:
-sed -i 's|^homepage_url=.*|homepage_url=file:///home/fetchtv/sui/internet_test_redirect.html|' \
-    /root/yx_config_user.ini && sync && reboot
-```
 
 ## Logs
 
