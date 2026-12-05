@@ -127,6 +127,27 @@ func (s *audioOnlyStore) learn(lcn, name string) bool {
 	return true
 }
 
+// forget removes a verdict: the channel is going to be tried again. Returns
+// whether anything was removed.
+func (s *audioOnlyStore) forget(lcn string) bool {
+	s.mu.Lock()
+	if _, ok := s.lcns[lcn]; !ok {
+		s.mu.Unlock()
+		return false
+	}
+	delete(s.lcns, lcn)
+	b, err := json.MarshalIndent(s.lcns, "", " ")
+	s.mu.Unlock()
+	if err == nil {
+		_ = os.MkdirAll(filepath.Dir(s.path), 0o755)
+		tmp := s.path + ".tmp"
+		if os.WriteFile(tmp, b, 0o644) == nil {
+			_ = os.Rename(tmp, s.path)
+		}
+	}
+	return true
+}
+
 func (s *audioOnlyStore) list() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -143,10 +164,14 @@ func (s *audioOnlyStore) list() []string {
 func (h *hdhr) streamableChannels() []Channel {
 	names := h.cfg().RadioNames
 	all := h.channelList()
+	keep := h.advertisedSet()
 	out := make([]Channel, 0, len(all))
 	for _, c := range all {
 		lcn := strconv.Itoa(c.LCN)
 		if (h.audio != nil && h.audio.has(lcn)) || isRadioName(c.Name, names) {
+			continue
+		}
+		if keep != nil && !keep[c.LCN] {
 			continue
 		}
 		out = append(out, c)

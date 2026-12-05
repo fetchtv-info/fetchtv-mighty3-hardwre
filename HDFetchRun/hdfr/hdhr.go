@@ -87,6 +87,13 @@ type hdhr struct {
 	// from a good stream, then used to reject a candidate file that belongs to a
 	// different channel.
 	progs *programMap
+	// aliases maps an LCN that carries another channel's program number (a
+	// simulcast, e.g. lcn 25 = lcn 2 on the ABC mux) to the LCN that owns it.
+	aliases *aliasMap
+	// overrides is the operator's LCN choice per service (state/lcn-overrides.json),
+	// keyed by frequency and program number rather than by LCN so a rescan or a
+	// renumber does not move an edit onto a different service.
+	overrides *overrideStore
 	// handles records which recording owns each vendor handle, so a late stop
 	// can never land on a newer recording that was given the same slot.
 	handles handleBook
@@ -106,7 +113,18 @@ type hdhr struct {
 	// (see noteNoFile); nil when the tuners look healthy.
 	tunerWarn *tunerWarning
 	// audio holds channels learned to be unrecordable (radio.go).
-	audio   *audioOnlyStore
+	audio *audioOnlyStore
+	// recOKAt is when a start last produced a file, and noFileN counts
+	// consecutive no-file results per LCN. Together they separate "this service
+	// cannot be recorded" from "the recorder is stuck", which look identical
+	// from a single failed start.
+	recMu   sync.Mutex
+	recOKAt time.Time
+	// recOKPath persists that timestamp: after a restart, a recording made ten
+	// minutes ago is still proof that the recorder works, and a channel-specific
+	// refusal must not be blamed on a tuner that was never stuck.
+	recOKPath string
+	noFileN   map[string]int
 	cmds    *cmdQueue
 	log     *Logger
 	cfgPath string
@@ -288,7 +306,11 @@ func (h *hdhr) orphanRecordings() map[string]string {
 func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root string, port int, guide *GuideStore) *hdhr {
 	h := &hdhr{cmds: cmds, log: log, cfgPath: cfgPath, root: root, port: port, guide: guide,
 		streams: map[string]*liveStream{}, recGate: make(chan struct{}, 1),
-		progs: loadProgramMap(root), audio: loadAudioOnly(root)}
+		progs: loadProgramMap(root), aliases: loadAliases(root), overrides: loadOverrides(root),
+		audio: loadAudioOnly(root),
+		noFileN: map[string]int{}}
+	h.recOKPath = filepath.Join(root, "state", "recorder-ok.txt")
+	h.loadRecorderOK()
 	if d := h.progs.droppedAtLoad; len(d) > 0 {
 		h.log.Printf("programs: forgot channels %s - they shared a program number, so at least one was learned from the wrong recording", strings.Join(d, ", "))
 	}
@@ -522,6 +544,9 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 
 // activeStreams reports the tuners currently in use, for /api/state.
 func (h *hdhr) activeStreams() []string {
+	if h.cfg().StreamSource == "recpump" {
+		return h.recpumpActive()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make([]string, 0, len(h.streams)+len(h.starting))
@@ -882,6 +907,20 @@ func (h *hdhr) baseURL(r *http.Request) string {
 }
 
 func (h *hdhr) setChannels(list []Channel) {
+	// A retune can move a service to a different multiplex, and a verdict learned
+	// on the old one no longer applies: forget it so the next attempt decides.
+	if h.audio != nil {
+		for _, c := range list {
+			lcn := strconv.Itoa(c.LCN)
+			if !h.audio.has(lcn) || c.Freq == 0 {
+				continue
+			}
+			if old := h.freqOf(lcn); old != 0 && old != c.Freq {
+				h.audio.forget(lcn)
+				h.log.Printf("channels: lcn %s moved from %d to %d kHz - forgetting the unrecordable verdict and trying it again", lcn, old, c.Freq)
+			}
+		}
+	}
 	h.mu.Lock()
 	h.channels = list
 	h.chanAt = time.Now()
@@ -1026,6 +1065,9 @@ func clientIP(r *http.Request) string {
 
 // slotsInfo describes the occupied slots, for /api/state.
 func (h *hdhr) slotsInfo() []string {
+	if h.cfg().StreamSource == "recpump" {
+		return h.recpumpSlots()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var out []string
@@ -1063,6 +1105,19 @@ func (h *hdhr) serveStream(w http.ResponseWriter, r *http.Request, lcn string, s
 		h.log.Printf("stream lcn=%s: %q is audio-only, not streamable", lcn, name)
 		http.Error(w, "audio-only channel", http.StatusForbidden)
 		return
+	}
+
+	// The recpump path owns its own tuner and is shared by frequency, so it
+	// bypasses the recording slot entirely: no acquire, no file, no prelude.
+	// A channel whose program number is unknown cannot be served that way, so it
+	// falls through to the recorder for this request: starting the recording is
+	// what identifies the service, and the next request takes the recpump path.
+	if h.cfg().StreamSource == "recpump" {
+		if h.progFor(lcn) != 0 {
+			h.serveRecpump(w, r, lcn)
+			return
+		}
+		h.log.Printf("stream lcn=%s: no program number yet - serving from the recorder so the service can be identified", lcn)
 	}
 
 	ls, err := h.acquire(lcn)
@@ -1401,6 +1456,45 @@ type tunerWarning struct {
 // fewer multiplexes are in use than there are tuners (so one should have been
 // free).
 
+// progFor is the program number to ask the sidecar for: the channel's own when
+// it has one, otherwise the number of the channel it is a simulcast alias of.
+func (h *hdhr) progFor(lcn string) int {
+	if p := h.progs.get(lcn); p != 0 {
+		return p
+	}
+	if h.aliases != nil {
+		if owner := h.aliases.get(lcn); owner != "" {
+			return h.progs.get(owner)
+		}
+	}
+	return 0
+}
+
+// noteAlias records that lcn carries a program number another LCN owns. Called
+// only from the learn path, where both LCNs were observed on one multiplex, so
+// the comparison cannot mix up two different multiplexes' program numbers.
+func (h *hdhr) noteAlias(lcn, owner string, prog int) {
+	if h.aliases == nil || owner == "" || owner == lcn {
+		return
+	}
+	if h.aliases.set(lcn, owner) {
+		h.log.Printf("stream lcn=%s: carries channel %s's program %d - recorded as a simulcast alias, served through lcn %s",
+			lcn, owner, prog, owner)
+	}
+}
+
+// aliasInfo is the alias map for /api/state: lcn -> owning lcn.
+func (h *hdhr) aliasInfo() map[string]string {
+	out := map[string]string{}
+	if h.aliases == nil {
+		return out
+	}
+	for _, kv := range h.aliases.list() {
+		out[kv[0]] = kv[1]
+	}
+	return out
+}
+
 // freqOf returns the multiplex frequency of an LCN, or 0 if unknown.
 func (h *hdhr) freqOf(lcn string) int {
 	for _, c := range h.channelList() {
@@ -1452,6 +1546,58 @@ func (h *hdhr) healthyOnMux(freq int, except string) string {
 	return ""
 }
 
+// noteRecordOK records that a start produced a file - the only proof the
+// recorder is working - and clears that channel's strike count.
+func (h *hdhr) noteRecordOK(lcn string) {
+	now := time.Now()
+	h.recMu.Lock()
+	h.recOKAt = now
+	delete(h.noFileN, lcn)
+	path := h.recOKPath
+	h.recMu.Unlock()
+	if path != "" {
+		_ = os.MkdirAll(filepath.Dir(path), 0o755)
+		_ = os.WriteFile(path, []byte(now.UTC().Format(time.RFC3339)+"\n"), 0o644)
+	}
+}
+
+// loadRecorderOK restores the last proof that the recorder produced a file.
+func (h *hdhr) loadRecorderOK() {
+	if h.recOKPath == "" {
+		return
+	}
+	b, err := os.ReadFile(h.recOKPath)
+	if err != nil {
+		return
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b)))
+	if err != nil {
+		return
+	}
+	h.recMu.Lock()
+	h.recOKAt = t
+	h.recMu.Unlock()
+}
+
+// recorderProven reports whether a start produced a file recently. When it did,
+// a start that writes nothing is evidence about the service, not the tuner. The
+// window is generous because a stuck tuner lasts until a reboot, while a service
+// that cannot be recorded is refused at once; only real evidence should move a
+// channel out of the lineup.
+func (h *hdhr) recorderProven() bool {
+	h.recMu.Lock()
+	defer h.recMu.Unlock()
+	return !h.recOKAt.IsZero() && time.Since(h.recOKAt) < 60*time.Minute
+}
+
+// noFileStrike counts consecutive starts for this channel that produced no file.
+func (h *hdhr) noFileStrike(lcn string) int {
+	h.recMu.Lock()
+	defer h.recMu.Unlock()
+	h.noFileN[lcn]++
+	return h.noFileN[lcn]
+}
+
 // noteNoFile is called when a start was accepted but wrote nothing. It reports
 // whether that is evidence of a stuck tuner, and raises the warning if so.
 func (h *hdhr) noteNoFile(lcn string) bool {
@@ -1466,6 +1612,21 @@ func (h *hdhr) noteNoFile(lcn string) bool {
 		if h.audio.learn(lcn, name) {
 			h.log.Printf("channels: lcn %s (%q) was accepted but recorded nothing while lcn %s records on the same multiplex - marking it audio-only (state/%s)",
 				lcn, name, other, audioOnlyStateName)
+		}
+		return false
+	}
+	if h.recorderProven() {
+		// Something recorded in the last few minutes, so the recorder is not
+		// stuck - it is this service that cannot be recorded. Two strikes, so a
+		// single transient failure does not delete a channel from the lineup.
+		if n := h.noFileStrike(lcn); n < 2 {
+			h.log.Printf("stream lcn=%s: accepted but recorded nothing (the recorder produced files minutes ago); retrying before concluding the service is unrecordable (%d/2)", lcn, n)
+			return false
+		}
+		name := h.channelName(lcn)
+		if h.audio.learn(lcn, name) {
+			h.log.Printf("channels: lcn %s (%q) recorded nothing twice while the recorder is producing files for other channels - dropping it from the lineup (state/%s)",
+				lcn, name, audioOnlyStateName)
 		}
 		return false
 	}
@@ -1834,6 +1995,7 @@ func (h *hdhr) acquire(lcn string) (*liveStream, error) {
 			return nil, fmt.Errorf("no recording file appeared for lcn %s", lcn)
 		}
 		file = f
+		h.noteRecordOK(lcn)
 		// Tell the page which file this is, so stopping can delete it.
 		h.cmds.add("setfile", lcn+"|"+file)
 	}
@@ -1867,6 +2029,7 @@ func (h *hdhr) acquire(lcn string) (*liveStream, error) {
 				if other := h.progs.learn(lcn, prog); other != "" {
 					h.log.Printf("stream lcn=%s: %s carries program %d, which is channel %s's; serving unverified, not learning it",
 						lcn, file, prog, other)
+					h.noteAlias(lcn, other, prog)
 				} else {
 					h.log.Printf("stream lcn=%s: learned program %d for this channel", lcn, prog)
 				}
@@ -1900,6 +2063,7 @@ func (h *hdhr) acquire(lcn string) (*liveStream, error) {
 				if p := h.observeProgram(file, base, 15*time.Second); p != 0 && !h.progs.known(lcn) {
 					if other := h.progs.learn(lcn, p); other != "" {
 						h.log.Printf("stream lcn=%s: %s carries channel %s's program %d; not learning it", lcn, file, other, p)
+						h.noteAlias(lcn, other, p)
 					} else {
 						h.log.Printf("stream lcn=%s: learned program %d from %s", lcn, p, file)
 					}

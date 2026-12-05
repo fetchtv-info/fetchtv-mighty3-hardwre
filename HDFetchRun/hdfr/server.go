@@ -167,6 +167,8 @@ func serveHTTP(root string) error {
 	// Jellyfin ignores the reply, and the tuner is added by address anyway.
 	// See the hdhomerun-emulation skill for the protocol if it is revisited.
 
+	startUI(hd, log, started)
+
 	mux.HandleFunc("/ui/", func(w http.ResponseWriter, r *http.Request) {
 		serveFile(root, "index.html", "text/html; charset=utf-8", w)
 	})
@@ -265,6 +267,8 @@ func serveHTTP(root string) error {
 			"pvr_free_gb":   pvrFreeGB(),
 			"pvr_low":       pvrLow(cur.MinFreeGB),
 			"config_error":  hd.cfgError(),
+			"aliases":       hd.aliasInfo(),
+			"unrecordable":  hd.audio.list(),
 		}
 		writeJSON(w, state)
 	})

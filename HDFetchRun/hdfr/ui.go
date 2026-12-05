@@ -1,0 +1,179 @@
+package main
+
+// The admin page: a status summary and an LCN editor, on its own listener.
+//
+// It cannot live on 8080 - the tuner's root answers with a video stream, and
+// every other path there is a tuner contract - and port 80 belongs to the
+// vendor's web server. So it gets a port of its own (config ui_port, default
+// 8081) and talks to the daemon in-process: no proxying, no second process.
+
+import (
+	_ "embed"
+	"encoding/json"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+//go:embed assets/ui.html
+var uiIndex []byte
+
+func startUI(hd *hdhr, log *Logger, started time.Time) {
+	port := hd.cfg().UIPort
+	if port == 0 {
+		port = 8081
+	}
+	if port == hd.cfg().HTTPPort {
+		log.Printf("ui: ui_port %d collides with http_port; not starting the admin page", port)
+		return
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(uiIndex)
+	})
+	mux.HandleFunc("/api/ui/state", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, hd.uiState(started))
+	})
+	mux.HandleFunc("/api/ui/lcn", func(w http.ResponseWriter, r *http.Request) {
+		hd.handleUILCN(w, r)
+	})
+	mux.HandleFunc("/api/ui/radio-off", func(w http.ResponseWriter, r *http.Request) {
+		hd.handleUIRadioOff(w, r)
+	})
+	srv := &http.Server{
+		Addr:              net.JoinHostPort("0.0.0.0", strconv.Itoa(port)),
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		log.Printf("ui: admin page on http://0.0.0.0:%d/", port)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Printf("ui: %v", err)
+		}
+	}()
+}
+
+func (h *hdhr) uiState(started time.Time) map[string]any {
+	cur := h.cfg()
+	ip := firstIPv4()
+	if ip == "" {
+		ip = "no address yet"
+	}
+	_, last := h.cmds.snapshot()
+	groups := h.channelGroups()
+	enabled := 0
+	for _, g := range groups {
+		if g.Keep != 0 && !g.Audio {
+			enabled++
+		}
+	}
+	unrecordable := []string{}
+	if h.audio != nil {
+		unrecordable = h.audio.list()
+	}
+	return map[string]any{
+		"version":       version,
+		"ip":            ip,
+		"http_port":     cur.HTTPPort,
+		"ui_port":       cur.UIPort,
+		"friendly_name": cur.FriendlyName,
+		"device_id":     cur.DeviceID,
+		"uptime_s":      int(time.Since(started).Seconds()),
+		"last_report":   last,
+		"streams":       h.activeStreams(),
+		"slots":         h.slotsInfo(),
+		"tuner_warning": h.tunerWarningText(),
+		"viewing_lcn":   h.viewingInfo(),
+		"pvr_free_gb":   pvrFreeGB(),
+		"pvr_low":       pvrLow(cur.MinFreeGB),
+		"unrecordable":  unrecordable,
+		"config_error":  h.cfgError(),
+		"guide_offset":  cur.GuideOffset,
+		"groups":        groups,
+		"enabled":       enabled,
+	}
+}
+
+type lcnChange struct {
+	Key  string `json:"key"`
+	Keep int    `json:"keep"`
+}
+
+func (h *hdhr) handleUILCN(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Changes []lcnChange `json:"changes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	valid := map[string]map[int]bool{}
+	for _, g := range h.channelGroups() {
+		valid[g.Key] = map[int]bool{-1: true, 0: true}
+		for _, l := range g.LCNs {
+			valid[g.Key][l] = true
+		}
+	}
+	next := h.overrides.all()
+	for _, c := range req.Changes {
+		allowed, ok := valid[c.Key]
+		if !ok {
+			http.Error(w, "unknown service "+c.Key, http.StatusBadRequest)
+			return
+		}
+		if !allowed[c.Keep] {
+			http.Error(w, "keep "+strconv.Itoa(c.Keep)+" is not an LCN of "+c.Key, http.StatusBadRequest)
+			return
+		}
+		next[c.Key] = LCNOverride{Keep: c.Keep}
+	}
+	if err := h.overrides.replace(next); err != nil {
+		http.Error(w, "cannot save: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	h.log.Printf("ui: %d lcn change(s) saved to state/%s", len(req.Changes), lcnOverridesName)
+	writeJSON(w, map[string]any{"ok": true, "enabled": h.enabledCount()})
+}
+
+func (h *hdhr) handleUIRadioOff(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	next := h.overrides.all()
+	n := 0
+	for _, g := range h.channelGroups() {
+		if !g.Audio || g.Keep == 0 {
+			continue
+		}
+		next[g.Key] = LCNOverride{Keep: 0}
+		n++
+	}
+	if err := h.overrides.replace(next); err != nil {
+		http.Error(w, "cannot save: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	h.log.Printf("ui: disabled %d radio service(s)", n)
+	writeJSON(w, map[string]any{"ok": true, "disabled": n, "enabled": h.enabledCount()})
+}
+
+func (h *hdhr) enabledCount() int {
+	n := 0
+	for _, g := range h.channelGroups() {
+		if g.Keep != 0 && !g.Audio {
+			n++
+		}
+	}
+	return n
+}

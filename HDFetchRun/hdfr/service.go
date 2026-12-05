@@ -165,6 +165,22 @@ func (pm *programMap) get(lcn string) int {
 	return pm.byLCN[lcn]
 }
 
+// lcnFor is the reverse of get: the channel learned to carry this program
+// number, or "" when it is not ours. Program numbers are unique per multiplex,
+// not globally, so a number can legitimately map to more than one LCN; the
+// first in sorted order wins, which keeps the answer stable.
+func (pm *programMap) lcnFor(prog int) string {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	lcn := ""
+	for k, v := range pm.byLCN {
+		if v == prog && (lcn == "" || k < lcn) {
+			lcn = k
+		}
+	}
+	return lcn
+}
+
 // owner returns the LCN, other than `except`, that holds this program number,
 // or "" if none does.
 func (pm *programMap) owner(prog int, except string) string {

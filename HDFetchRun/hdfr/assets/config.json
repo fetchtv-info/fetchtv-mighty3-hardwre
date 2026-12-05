@@ -12,5 +12,9 @@
   "guide_refresh_hours": 24,
   "min_free_gb": 5,
   "fast_stop": false,
-  "ntp_server": "pool.ntp.org"
+  "ntp_server": "pool.ntp.org",
+  "prune_pmt": true,
+  "stream_source": "recpump",
+  "hdpump_url": "http://127.0.0.1:9990",
+  "dv_bandwidth": 7
 }

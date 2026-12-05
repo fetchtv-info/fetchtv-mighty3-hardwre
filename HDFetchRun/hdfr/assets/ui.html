@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HDFetchRun</title>
+<style>
+  :root{
+    --bg:#f4f6f8; --card:#fff; --line:#e3e7ec; --fg:#12181f; --dim:#5b6672;
+    --accent:#0b7a4b; --accent-soft:#e6f4ee; --warn:#b26a00; --warn-soft:#fdf3e2;
+    --bad:#b3261e; --bad-soft:#fdeceb; --radius:14px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+       font-size:15px;line-height:1.5;padding:28px 24px 40px;max-width:1060px;width:100%;margin:0 auto;font-variant-numeric:tabular-nums}
+  header{display:flex;align-items:center;gap:14px;margin-bottom:20px}
+  .logo{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#0b7a4b,#0f9c60);
+        display:grid;place-items:center;color:#fff;font-weight:700;font-size:16px}
+  h1{font-size:19px;font-weight:650;letter-spacing:-.01em}
+  .sub{color:var(--dim);font-size:13px}
+  .headmeta{margin-left:auto;text-align:right;font-size:13px;color:var(--dim)}
+  .headmeta b{color:var(--fg);font-weight:600}
+  nav{display:flex;gap:6px;background:#e9edf1;padding:4px;border-radius:11px;width:max-content;margin-bottom:22px}
+  nav button{border:0;background:transparent;font:inherit;font-size:14px;color:var(--dim);padding:7px 16px;border-radius:8px;cursor:pointer}
+  nav button.on{background:#fff;color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(16,24,40,.08)}
+  section{display:none} section.on{display:block}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;margin-bottom:14px}
+  .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);font-weight:600;margin-bottom:12px}
+  .hero{display:flex;align-items:center;gap:16px}
+  .hero .big{font-size:30px;font-weight:700;letter-spacing:-.02em}
+  .live{display:inline-flex;align-items:center;gap:7px;background:var(--accent-soft);color:var(--accent);
+        border-radius:999px;padding:4px 12px;font-size:13px;font-weight:600}
+  .live .dot{width:7px;height:7px;border-radius:50%;background:var(--accent)}
+  .slots{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+  .slot{background:#fafbfc;border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .slot .top{display:flex;justify-content:space-between;color:var(--dim);font-size:12.5px}
+  .slot .num{font-size:26px;font-weight:700;letter-spacing:-.02em;margin:4px 0 2px}
+  .slot .num span{font-size:13px;font-weight:500;color:var(--dim);margin-left:4px}
+  .slot.idle{background:#fbfcfd;border-style:dashed}
+  .slot.idle .num{color:#c3cbd4}
+  .kv{display:grid;grid-template-columns:190px minmax(0,1fr);gap:10px 18px;font-size:14.5px}
+  .kv .k{color:var(--dim)}
+  .pill{display:inline-block;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:600}
+  .pill.ok{background:var(--accent-soft);color:var(--accent)}
+  .pill.warn{background:var(--warn-soft);color:var(--warn)}
+  .pill.bad{background:var(--bad-soft);color:var(--bad)}
+  .meter{height:8px;border-radius:999px;background:#e9edf1;overflow:hidden;margin-top:8px}
+  .meter i{display:block;height:100%;background:linear-gradient(90deg,#0b7a4b,#16a86a)}
+  .foot{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:16px}
+  .foot div{background:#fafbfc;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .foot .k{font-size:12px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em}
+  .foot .v{font-size:16px;font-weight:650;margin-top:2px}
+  .links{display:flex;flex-direction:column}
+  .link{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 14px;padding:10px 0;border-bottom:1px solid #eef1f4}
+  .link:last-child{border-bottom:0}
+  .link code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:13px;background:#f5f7f9;
+    border:1px solid var(--line);border-radius:7px;padding:4px 10px;color:#2b3642;white-space:nowrap;grid-column:1/-1;justify-self:start;max-width:100%}
+  .toolbar{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+  button.primary{background:var(--accent);color:#fff;border:0;border-radius:9px;padding:9px 18px;font:inherit;font-weight:600;cursor:pointer}
+  button.primary:hover{background:#096940}
+  button.primary:disabled{background:#9fb5aa;cursor:default}
+  button.ghost{background:#fff;border:1px solid var(--line);border-radius:9px;padding:9px 14px;font:inherit;color:var(--dim);cursor:pointer}
+  button.ghost:hover{color:var(--fg)}
+  button.ghost.small{padding:5px 12px;font-size:13px}
+  input[type=search]{flex:1;max-width:280px;border:1px solid var(--line);background:#fff;border-radius:9px;padding:9px 12px;font:inherit}
+  .counter{margin-left:auto;color:var(--dim);font-size:14px}
+  .counter b{color:var(--fg)}
+  table{width:100%;border-collapse:collapse;table-layout:fixed;background:#fff;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+  th{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);text-align:left;
+     padding:11px 16px;border-bottom:1px solid var(--line);background:#fafbfc;font-weight:600}
+  td{padding:11px 16px;border-bottom:1px solid #eef1f4;vertical-align:middle;overflow:hidden}
+  tr:last-child td{border-bottom:0}
+  tr:hover td{background:#fbfcfd}
+  .cname{font-weight:550}
+  .csub{font-size:12.5px;color:var(--dim)}
+  .tag{display:inline-block;font-size:11px;font-weight:600;border-radius:6px;padding:1px 7px;margin-left:7px;vertical-align:1px}
+  .tag.dup{background:#eef2ff;color:#3d4ea8}
+  .tag.audio{background:var(--warn-soft);color:var(--warn)}
+  .tag.dead{background:var(--bad-soft);color:var(--bad)}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;background:#fff;white-space:nowrap}
+  .seg button{border:0;background:transparent;font:inherit;font-size:12.5px;color:#4d5865;padding:5px 9px;cursor:pointer;border-right:1px solid var(--line)}
+  .seg button:last-child{border-right:0}
+  .seg button:hover{background:#f6f8fa;color:var(--fg)}
+  .seg button.on{background:var(--accent);color:#fff;font-weight:600}
+  .seg button.off-on{background:#fdeceb;color:var(--bad);font-weight:600}
+  .note{font-size:13px;color:var(--dim);margin:8px 0 14px}
+  .savebar{display:flex;align-items:center;gap:12px;margin-top:16px}
+  .dirty{font-size:13px;color:var(--warn)}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,10px);background:#12181f;color:#fff;
+         padding:10px 18px;border-radius:10px;font-size:14px;opacity:0;transition:.2s;pointer-events:none}
+  .toast.on{opacity:1;transform:translate(-50%,0)}
+  @media (max-width:760px){ .foot{grid-template-columns:repeat(2,1fr)} .kv{grid-template-columns:130px 1fr} }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">H</div>
+  <div>
+    <h1 id="friendly">HDFetchRun</h1>
+    <div class="sub" id="subtitle">loading…</div>
+  </div>
+  <div class="headmeta" id="headmeta"></div>
+</header>
+
+<nav>
+  <button class="on" data-go="status">Status</button>
+  <button data-go="editor">LCN Editor</button>
+</nav>
+
+<section id="status" class="on">
+  <div class="card">
+    <div class="hero">
+      <div>
+        <h2 style="margin:0 0 6px">Viewing live</h2>
+        <div class="big" id="viewing">—</div>
+        <div class="sub">from the box's own tuner</div>
+      </div>
+      <div style="margin-left:auto"><span class="live"><span class="dot"></span><span id="engine">idle</span></span></div>
+    </div>
+  </div>
+
+  <div class="slots" id="slots"></div>
+
+  <div class="card" style="margin-top:14px">
+    <h2>Health</h2>
+    <div class="kv" id="health"></div>
+  </div>
+
+  <div class="card">
+    <h2>PVR disk</h2>
+    <div style="display:flex;align-items:baseline;gap:10px">
+      <div style="font-size:24px;font-weight:700" id="pvr">—</div><div class="sub">free · /mnt/usb1/PVR</div>
+    </div>
+    <div class="meter"><i id="pvrmeter" style="width:0"></i></div>
+  </div>
+
+  <div class="card">
+    <h2>Feeds</h2>
+    <div class="links" id="links"></div>
+  </div>
+
+  <div class="foot" id="foot"></div>
+</section>
+
+<section id="editor">
+  <div class="toolbar">
+    <button class="primary" id="save" onclick="save()" disabled>Save</button>
+    <button class="ghost" onclick="discard()">Discard</button>
+    <button class="ghost" onclick="radioOff()">Disable all radio</button>
+    <input type="search" id="q" placeholder="Filter channels…" oninput="filterRows()">
+    <span class="counter">enabled <b id="enabled">—</b></span>
+  </div>
+  <p class="note">Each row is one service: same name on the same multiplex, which the mux carries under one or more program numbers with identical PIDs. <b>All</b> advertises every LCN the box reports for it; a single LCN hides the rest; <b>Off</b> removes it from the lineup and playlist. Default is the lowest LCN.</p>
+  <table id="chanlist">
+    <thead><tr><th style="width:52%">Channel</th><th style="width:18%">Programs</th><th>Choice</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <div class="savebar">
+    <button class="primary" id="save2" onclick="save()" disabled>Save</button>
+    <span class="dirty" id="dirty"></span>
+  </div>
+</section>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const nav=[...document.querySelectorAll('nav button')];
+nav.forEach(b=>b.onclick=()=>{
+  nav.forEach(x=>x.classList.toggle('on',x===b));
+  document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===b.dataset.go));
+});
+function showTab(id){document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===id));}
+window.addEventListener('hashchange',()=>showTab(location.hash.slice(1)||'status'));
+showTab(location.hash.slice(1)||'status');
+
+let S=null, pending={}, editorBuilt=false;
+
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function hms(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
+  return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(x).padStart(2,'0');}
+
+async function load(){
+  try{
+    const r=await fetch('/api/ui/state',{cache:'no-store'});
+    S=await r.json();
+  }catch(e){ document.getElementById('engine').textContent='daemon unreachable'; return; }
+  renderStatus();
+  if(!editorBuilt) buildEditor();
+}
+
+function renderStatus(){
+  const port=S.http_port, base='http://'+S.ip+':'+port;
+  document.getElementById('friendly').textContent='HDFetchRun';
+  document.getElementById('subtitle').textContent=S.friendly_name+' · '+S.ip;
+  document.getElementById('headmeta').innerHTML='device <b>'+esc(S.device_id)+'</b><br>v'+esc(S.version);
+
+  const v=S.viewing_lcn;
+  document.getElementById('viewing').textContent = v && v.lcn ? (v.lcn+' · '+v.name) : 'nothing on the box tuner';
+  const streams=(S.streams||[]).length;
+  document.getElementById('engine').textContent = streams? ('recpump · '+streams+' stream'+(streams>1?'s':'')) : 'no streams';
+
+  const slots=document.getElementById('slots');
+  const rows=S.slots||[];
+  let html='';
+  const total=3;
+  rows.forEach(r=>{
+    const m=/tuner(\d+): ([\d.]+) MHz, lcn (\d+) (.*) \((\d+) viewer/.exec(r);
+    html+='<div class="slot"><div class="top"><span>tuner '+(m?m[1]:'?')+'</span><span>'+(m?m[2]:'?')+' MHz</span></div>'+
+          '<div class="num">'+(m?m[5]:'?')+'<span>viewer'+(m&&m[5]!=='1'?'s':'')+'</span></div>'+
+          '<div class="csub">lcn '+(m?m[3]:'?')+' · '+esc(m?m[4]:'')+'</div></div>';
+  });
+  for(let i=rows.length;i<total;i++){
+    html+='<div class="slot idle"><div class="top"><span>tuner '+(i+2)+'</span><span>idle</span></div>'+
+          '<div class="num">0<span>viewers</span></div><div class="csub">idle</div></div>';
+  }
+  slots.innerHTML=html;
+
+  const lr=S.last_report;
+  const warn=S.tuner_warning||'';
+  const unr=(S.unrecordable||[]);
+  const nameFor={};
+  (S.groups||[]).forEach(g=>g.lcns.forEach(l=>{nameFor[String(l)]=g.names[0];}));
+  document.getElementById('health').innerHTML=
+    '<div class="k">Last report</div><div>'+(lr?('id '+lr.id+' · <b>'+esc(lr.cmd)+'</b> <span class="pill '+(lr.ok?'ok':'bad')+'">'+(lr.ok?'ok':'failed')+'</span> <span class="sub" title="'+esc(lr.detail||'')+'">'+esc(short(lr.detail||''))+'</span>'):'<span class="sub">none yet</span>')+'</div>'+
+    '<div class="k">Tuner warning</div><div>'+(warn?('<span class="pill warn">attention</span> '+esc(warn)):'<span class="pill ok">none</span>')+'</div>'+
+    '<div class="k">Unrecordable</div><div>'+(unr.length?unr.map(l=>'<span class="pill bad">'+esc(l)+'</span> '+esc(nameFor[String(l)]||'')).join(' &nbsp; ')+' <span class="sub">— dropped from the lineup</span>':'<span class="pill ok">none</span>')+'</div>'+
+    '<div class="k">Channels</div><div><b>'+(S.enabled||0)+'</b> enabled · '+(S.groups||[]).length+' services</div>'+
+    '<div class="k">Guide numbers</div><div>'+(S.guide_offset?('lcn + '+S.guide_offset):'the LCN itself')+' <span class="sub">— from guide_offset in config.json</span></div>'+
+    (S.config_error?('<div class="k">Config error</div><div><span class="pill bad">error</span> '+esc(S.config_error)+'</div>'):'');
+
+  const gb=S.pvr_free_gb;
+  document.getElementById('pvr').textContent = gb>=0 ? (gb.toFixed(1)+' GB') : 'unavailable';
+  document.getElementById('pvrmeter').style.width=Math.min(100,Math.max(0,(gb/931)*100))+'%';
+
+  document.getElementById('links').innerHTML=
+    link('Jellyfin tuner','add this address as an HDHomeRun device',base+'/')+
+    link('XMLTV guide','for the EPG in Jellyfin or TVHeadend',base+'/guide.xml')+
+    link('Playlist','m3u for Kodi, VLC, TVHeadend',base+'/playlist.m3u');
+
+  document.getElementById('foot').innerHTML=
+    tile('Uptime',hms(S.uptime_s||0))+tile('Version',S.version)+tile('Channels',(S.enabled||0)+' enabled');
+}
+function link(name,desc,url){
+  return '<div class="link"><div><div class="cname">'+name+'</div><div class="csub">'+desc+'</div></div>'+
+         '<button class="ghost small" onclick="copy(\''+url+'\')">Copy</button>'+
+         '<code>'+esc(url)+'</code></div>';
+}
+function tile(k,v){return '<div><div class="k">'+k+'</div><div class="v">'+esc(v)+'</div></div>';}
+function short(s){s=String(s);const m=/^count=(-?\d+)/.exec(s);if(m)return 'count='+m[1];return s.length>90? s.slice(0,90)+'…' : s;}
+
+function buildEditor(){
+  const tb=document.querySelector('#chanlist tbody');
+  tb.innerHTML='';
+  (S.groups||[]).forEach(g=>{
+    const tr=document.createElement('tr');
+    tr.dataset.name=(g.names.join(' ')+' '+g.lcns.join(' ')).toLowerCase();
+    const tags=[];
+    if(g.lcns.length>1) tags.push('<span class="tag dup">'+g.lcns.length+' LCNs</span>');
+    if(g.audio) tags.push('<span class="tag audio">radio</span>');
+    const label=g.names.join(' / ')+tags.join('');
+    const mhz=(g.freq/1000).toFixed(3);
+    const progs=(g.programs&&g.programs.length)?g.programs.join('/'):null;
+    const sub='lcn '+g.lcns.join('/')+' · '+mhz+' MHz · '+(progs?('program '+progs):'program not learned');
+    let seg='<span class="seg">';
+    if(g.lcns.length>1)
+      seg+='<button data-key="'+esc(g.key)+'" data-keep="-1"'+(g.keep==-1?' class="on"':'')+'>All</button>';
+    g.lcns.forEach(l=>{ seg+='<button data-key="'+esc(g.key)+'" data-keep="'+l+'"'+(g.keep==l?' class="on"':'')+'>'+l+'</button>'; });
+    seg+='<button data-key="'+esc(g.key)+'" data-keep="0"'+(g.keep==0?' class="off-on"':'')+'>Off</button></span>';
+    tr.innerHTML='<td><div class="cname">'+label+'</div><div class="csub">'+sub+'</div></td>'+
+                 '<td class="csub">'+(g.audio?'audio-only':((g.programs&&g.programs.length)?g.programs.join('/'):'—'))+'</td><td>'+seg+'</td>';
+    tb.appendChild(tr);
+  });
+  tb.querySelectorAll('button').forEach(b=>b.onclick=()=>{
+    const key=b.dataset.key, keep=parseInt(b.dataset.keep,10);
+    document.querySelectorAll('.seg button[data-key="'+CSS.escape(key)+'"]').forEach(x=>{
+      x.classList.remove('on'); x.classList.remove('off-on');
+    });
+    b.classList.add(keep===0?'off-on':'on');
+    pending[key]=keep; markDirty();
+  });
+  editorBuilt=true;
+  markDirty();
+}
+
+function markDirty(){
+  const n=Object.keys(pending).length;
+  document.getElementById('dirty').textContent=n? (n+' unsaved change'+(n>1?'s':'')) : '';
+  document.getElementById('save').disabled=!n;
+  document.getElementById('save2').disabled=!n;
+  const base=(S.groups||[]).filter(g=>g.keep!==0&&!g.audio).length;
+  let enabled=base;
+  for(const k in pending){ const g=(S.groups||[]).find(x=>x.key===k); if(!g) continue;
+    if(g.keep===0&&pending[k]!==0) enabled++; if(g.keep!==0&&pending[k]===0) enabled--; }
+  document.getElementById('enabled').textContent=enabled;
+}
+
+async function save(){
+  const changes=Object.keys(pending).map(k=>({key:k,keep:pending[k]}));
+  if(!changes.length) return;
+  const r=await fetch('/api/ui/lcn',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({changes})});
+  if(!r.ok){ toast('Save failed: '+await r.text()); return; }
+  pending={}; toast('Saved'); editorBuilt=false; await load();
+}
+
+async function radioOff(){
+  const r=await fetch('/api/ui/radio-off',{method:'POST'});
+  if(!r.ok){ toast('Failed: '+await r.text()); return; }
+  const j=await r.json();
+  toast('Disabled '+j.disabled+' radio service'+(j.disabled===1?'':'s'));
+  pending={}; editorBuilt=false; await load();
+}
+
+function discard(){ pending={}; editorBuilt=false; buildEditor(); toast('Changes discarded'); }
+
+function filterRows(){
+  const q=document.getElementById('q').value.toLowerCase();
+  document.querySelectorAll('#chanlist tbody tr').forEach(r=>{r.style.display=r.dataset.name.includes(q)?'':'none';});
+}
+function copy(t){navigator.clipboard.writeText(t).then(()=>toast('Copied '+t),()=>toast('Copy failed'));}
+let tmr;
+function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('on');
+  clearTimeout(tmr);tmr=setTimeout(()=>t.classList.remove('on'),2400);}
+
+load();
+setInterval(load, 2000);
+</script>
+</body>
+</html>
