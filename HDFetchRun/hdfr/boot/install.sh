@@ -43,6 +43,20 @@ fi
 mv "$ROOT/index.html.new" "$ROOT/index.html"   || fail "install index"
 mv "$ROOT/app.js.new" "$ROOT/app.js"           || fail "install app.js"
 mv "$ROOT/ui.css.new" "$ROOT/ui.css"           || fail "install ui.css"
+
+# The tuner sidecar. Not part of the vendor payload, but stream_source=recpump has
+# nothing to talk to without it: build.py stages it at build/recpump/hdpump and the
+# remote staging step places it here under the name hdpump.
+if [ -r "$STAGE/hdpump" ]; then
+    cp "$STAGE/hdpump" "$ROOT/hdpump.new" || fail "copy hdpump"
+    chmod 755 "$ROOT/hdpump.new"          || fail "chmod hdpump"
+    mv "$ROOT/hdpump.new" "$ROOT/hdpump"  || fail "install hdpump"
+    echo "install: hdpump installed (recpump sidecar)"
+elif [ -x "$ROOT/hdpump" ]; then
+    echo "install: no hdpump in $STAGE - keeping the installed one"
+else
+    echo "install: no hdpump in $STAGE - recpump unavailable, recorder only"
+fi
 sync
 
 # Keep the original launcher exactly once, so revert never depends on a build.
