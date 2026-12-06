@@ -55,7 +55,7 @@
   .link:last-child{border-bottom:0}
   .link code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:13px;background:#f5f7f9;
     border:1px solid var(--line);border-radius:7px;padding:4px 10px;color:#2b3642;white-space:nowrap;grid-column:1/-1;justify-self:start;max-width:100%}
-  .toolbar{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+  .toolbar{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap;row-gap:8px}
   button.primary{background:var(--accent);color:#fff;border:0;border-radius:9px;padding:9px 18px;font:inherit;font-weight:600;cursor:pointer}
   button.primary:hover{background:#096940}
   button.primary:disabled{background:#9fb5aa;cursor:default}
@@ -148,6 +148,7 @@
     <button class="primary" id="save" onclick="save()" disabled>Save</button>
     <button class="ghost" onclick="discard()">Discard</button>
     <button class="ghost" onclick="radioOff()">Disable all radio</button>
+    <button class="ghost" id="learnbtn" onclick="startLearn()" disabled title="Record each channel once, in the background, so its program number is known without watching it">Learn unmapped</button>
     <input type="search" id="q" placeholder="Filter channels…" oninput="filterRows()">
     <span class="counter">enabled <b id="enabled">—</b></span>
   </div>
@@ -225,6 +226,8 @@ function renderStatus(){
     '<div class="k">Last report</div><div>'+(lr?('id '+lr.id+' · <b>'+esc(lr.cmd)+'</b> <span class="pill '+(lr.ok?'ok':'bad')+'">'+(lr.ok?'ok':'failed')+'</span> <span class="sub" title="'+esc(lr.detail||'')+'">'+esc(short(lr.detail||''))+'</span>'):'<span class="sub">none yet</span>')+'</div>'+
     '<div class="k">Tuner warning</div><div>'+(warn?('<span class="pill warn">attention</span> '+esc(warn)):'<span class="pill ok">none</span>')+'</div>'+
     '<div class="k">Unrecordable</div><div>'+(unr.length?unr.map(l=>'<span class="pill bad">'+esc(l)+'</span> '+esc(nameFor[String(l)]||'')).join(' &nbsp; ')+' <span class="sub">— dropped from the lineup</span>':'<span class="pill ok">none</span>')+'</div>'+
+    '<div class="k">Learning</div><div>'+learnLine()+'</div>'+
+    recorderRow()+
     '<div class="k">Channels</div><div><b>'+(S.enabled||0)+'</b> enabled · '+(S.groups||[]).length+' services</div>'+
     '<div class="k">Guide numbers</div><div>'+(S.guide_offset?('lcn + '+S.guide_offset):'the LCN itself')+' <span class="sub">— from guide_offset in config.json</span></div>'+
     (S.config_error?('<div class="k">Config error</div><div><span class="pill bad">error</span> '+esc(S.config_error)+'</div>'):'');
@@ -240,6 +243,13 @@ function renderStatus(){
 
   document.getElementById('foot').innerHTML=
     tile('Uptime',hms(S.uptime_s||0))+tile('Version',S.version)+tile('Channels',(S.enabled||0)+' enabled');
+
+  const L=S.learn||{}, lb=document.getElementById('learnbtn');
+  if(lb){
+    lb.disabled = L.running || !L.unmapped;
+    lb.textContent = L.running ? ('Learning '+L.done+'/'+L.total)
+      : (L.unmapped ? ('Learn '+L.unmapped+' unmapped') : 'All learned');
+  }
 }
 function link(name,desc,url){
   return '<div class="link"><div><div class="cname">'+name+'</div><div class="csub">'+desc+'</div></div>'+
@@ -247,6 +257,30 @@ function link(name,desc,url){
          '<code>'+esc(url)+'</code></div>';
 }
 function tile(k,v){return '<div><div class="k">'+k+'</div><div class="v">'+esc(v)+'</div></div>';}
+function learnLine(){
+  const L=S.learn||{};
+  if(L.running) return '<b>'+L.done+'/'+L.total+'</b> · lcn '+esc(L.current||'—')+' <span class="sub">— one tuner, a few seconds each</span>';
+  if(L.total){
+    const bad=L.failed||[];
+    const head = L.learned ? ('<b>'+L.learned+'</b> of '+L.total+' learned') : ('<b>none</b> of '+L.total+' learned');
+    return head + (bad.length?(' · <span class="pill bad">'+bad.length+' failed</span> '+bad.map(esc).join(' ')):'') +
+      ' <span class="sub">— last pass '+esc(L.last_run||'')+'</span>';
+  }
+  if(L.unmapped) return '<span class="pill warn">attention</span> '+L.unmapped+' channel'+(L.unmapped===1?'':'s')+' without a program number <span class="sub">— press Learn unmapped, or watch one to teach it</span>';
+  return '<span class="pill ok">map complete</span>';
+}
+function recorderRow(){
+  const rs=S.recorder_streams||[];
+  if(!rs.length) return '';
+  return '<div class="k">Recorder path</div><div>'+rs.map(r=>'<span class="pill warn">'+esc(r)+'</span>').join(' ')+' <span class="sub">— served from the recorder while the program number is unknown</span></div>';
+}
+async function startLearn(){
+  const r=await fetch('/api/ui/learn',{method:'POST'});
+  if(!r.ok){ toast('Could not start: '+await r.text()); return; }
+  const j=await r.json();
+  toast(j.started? 'Learning '+j.learn.total+' channel'+(j.learn.total===1?'':'s')+'…' : 'Nothing to learn');
+  await load();
+}
 function short(s){s=String(s);const m=/^count=(-?\d+)/.exec(s);if(m)return 'count='+m[1];return s.length>90? s.slice(0,90)+'…' : s;}
 
 function buildEditor(){
