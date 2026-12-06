@@ -4,7 +4,7 @@
   "device_id": "00000000",
   "log_max_bytes": 262144,
   "log_keep": 3,
-  "debug": true,
+  "debug": false,
   "guide_offset": 0,
   "guide_city": "Melbourne",
   "warm_seconds": 0,
