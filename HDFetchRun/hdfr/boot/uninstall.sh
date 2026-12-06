@@ -9,7 +9,11 @@ ROOT=/root/HDFR
 X=/usr/local/bin/nxserver
 HOOK=$X/nxserver
 
-fail() { echo "uninstall: $*" >&2; exit 1; }
+PROGRESS=${HDFI_PROGRESS:-}
+progress() { [ -n "$PROGRESS" ] && echo "$*" >> "$PROGRESS" 2>/dev/null; return 0; }
+
+fail() { progress "stage=failed $*"; echo "uninstall: $*" >&2; exit 1; }
+progress "stage=start"
 
 if [ -x "$ROOT/hdfrd" ]; then
     "$ROOT/hdfrd" -restore || fail "could not restore homepage_url"
@@ -26,6 +30,7 @@ chmod 755 "$X/nxserver.new"
 mv "$X/nxserver.new" "$HOOK" || { mount -o remount,ro /usr; fail "restore launcher"; }
 sync
 mount -o remount,ro /usr
+progress "stage=launcher"
 echo "uninstall: vendor launcher restored"
 
 if [ -f "$ROOT/logs/hdfrd.pid" ]; then
@@ -33,4 +38,5 @@ if [ -f "$ROOT/logs/hdfrd.pid" ]; then
 fi
 rm -rf "$ROOT"
 sync
+progress "stage=done"
 echo "uninstall: done - power-cycle for a stock boot"

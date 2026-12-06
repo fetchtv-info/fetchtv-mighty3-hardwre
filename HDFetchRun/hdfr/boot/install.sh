@@ -11,7 +11,13 @@ ROOT=/root/HDFR
 X=/usr/local/bin/nxserver
 HOOK=$X/nxserver
 
-fail() { echo "install: $*" >&2; exit 1; }
+# Progress for a caller that is not watching stdout: the network installer runs
+# this from a page, which polls one file. Off unless HDFI_PROGRESS is set, so a
+# manual/console install is unchanged.
+PROGRESS=${HDFI_PROGRESS:-}
+progress() { [ -n "$PROGRESS" ] && echo "$*" >> "$PROGRESS" 2>/dev/null; return 0; }
+
+fail() { progress "stage=failed $*"; echo "install: $*" >&2; exit 1; }
 
 [ -r "$STAGE/hdfrd" ] || fail "no hdfrd in $STAGE"
 [ -r "$STAGE/config.json" ] || fail "no config.json in $STAGE"
@@ -19,6 +25,7 @@ fail() { echo "install: $*" >&2; exit 1; }
 [ -r "$STAGE/app.js" ] || fail "no app.js in $STAGE"
 [ -r "$STAGE/ui.css" ] || fail "no ui.css in $STAGE"
 [ -r "$STAGE/nxserver" ] || fail "no boot hook in $STAGE"
+progress "stage=verified"
 
 mkdir -p "$ROOT/logs" "$ROOT/backup" "$ROOT/guide" || fail "cannot create $ROOT"
 # A CA bundle travels with the daemon: this box's own trust store predates the
@@ -43,6 +50,7 @@ fi
 mv "$ROOT/index.html.new" "$ROOT/index.html"   || fail "install index"
 mv "$ROOT/app.js.new" "$ROOT/app.js"           || fail "install app.js"
 mv "$ROOT/ui.css.new" "$ROOT/ui.css"           || fail "install ui.css"
+progress "stage=files"
 
 # The tuner sidecar. Not part of the vendor payload, but stream_source=recpump has
 # nothing to talk to without it: build.py stages it at build/recpump/hdpump and the
@@ -69,6 +77,7 @@ echo "install: config check"
 "$ROOT/hdfrd" -configure -root "$ROOT" || fail "config/hdfrd self-check failed"
 "$ROOT/hdfrd" -version
 
+progress "stage=hook"
 echo "install: writing boot hook (remount /usr rw)"
 mount -o remount,rw /usr || fail "remount /usr rw"
 cp "$STAGE/nxserver" "$X/nxserver.new" || { mount -o remount,ro /usr; fail "stage hook"; }
@@ -89,4 +98,15 @@ if grep -q '^audio_mute=1$' "$AUDIO_INI" 2>/dev/null; then
     echo "install: cleared latched audio mute (audio_mute=0)"
 fi
 
+# The vendor's local.rc formats the /root partition - where HDFR lives - after any
+# failed mount of it, on a marker file, and when the factory UI exits 142. One
+# transient mount failure would therefore erase the install. Neutralise those paths
+# before the box is handed back. Optional: skipped if the tool was not staged, and a
+# no-op on an image that is already hardened.
+progress "stage=harden"
+if [ -x "$STAGE/harden-localrc.sh" ]; then
+    "$STAGE/harden-localrc.sh" || echo "install: local.rc hardening FAILED (see above)" >&2
+fi
+
+progress "stage=done"
 echo "install: done - power-cycle to boot HDFR"
