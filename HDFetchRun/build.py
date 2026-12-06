@@ -257,7 +257,7 @@ def build_hdfr(go: str) -> Path:
             copy_text(src, out_dir / item)
     boot = HDFR_DIR / "boot"
     if boot.is_dir():
-        for item in ("install.sh", "uninstall.sh", "nxserver"):
+        for item in ("install.sh", "uninstall.sh", "nxserver", "harden-localrc.sh"):
             src = boot / item
             if src.is_file():
                 copy_text(src, out_dir / item)

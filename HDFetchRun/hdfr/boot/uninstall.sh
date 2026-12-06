@@ -38,5 +38,23 @@ if [ -f "$ROOT/logs/hdfrd.pid" ]; then
 fi
 rm -rf "$ROOT"
 sync
+progress "stage=dns"
+# The box is going back to the vendor UI, which does need working DNS. Same rule
+# as install: only touch dns1 if it still names the installer host.
+INSTALLER=${HDFI_RESTORE_DNS:-}
+NET=/root/yx_config_network.ini
+if [ -n "$INSTALLER" ]; then
+    CUR=`sed -n 's/^dns1=//p' "$NET" 2>/dev/null`
+    if [ "$CUR" = "$INSTALLER" ]; then
+        GW=`sed -n 's/^gate_address=//p' "$NET" 2>/dev/null`
+        if [ -n "$GW" ]; then
+            sed -i "s/^dns1=.*/dns1=$GW/" "$NET"
+            sync
+            progress "stage=dns_restored_$GW"
+            echo "uninstall: DNS handed back to the gateway ($GW)"
+        fi
+    fi
+fi
+
 progress "stage=done"
 echo "uninstall: done - power-cycle for a stock boot"

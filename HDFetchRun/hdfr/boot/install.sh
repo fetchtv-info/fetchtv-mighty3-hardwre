@@ -109,4 +109,28 @@ if [ -x "$STAGE/harden-localrc.sh" ]; then
 fi
 
 progress "stage=done"
+progress "stage=dns"
+# Hand the box back to the network it came from. The installer had to point the
+# box's DNS at the laptop, and a departed laptop is a dead resolver. If dns1 still
+# names the installer host, put the gateway back: a router answers DNS, and this
+# is the value the box was using before we asked the user to change it.
+# No pipes: this file is staged through Ag_textFile on the network install path.
+INSTALLER=${HDFI_RESTORE_DNS:-}
+NET=/root/yx_config_network.ini
+if [ -n "$INSTALLER" ]; then
+    CUR=`sed -n 's/^dns1=//p' "$NET" 2>/dev/null`
+    if [ "$CUR" = "$INSTALLER" ]; then
+        GW=`sed -n 's/^gate_address=//p' "$NET" 2>/dev/null`
+        if [ -n "$GW" ]; then
+            sed -i "s/^dns1=.*/dns1=$GW/" "$NET"
+            sync
+            progress "stage=dns_restored_$GW"
+            echo "install: DNS handed back to the gateway ($GW)"
+        fi
+    else
+        echo "install: dns1 is '$CUR', not the installer - left alone"
+    fi
+fi
+
+progress "stage=done"
 echo "install: done - power-cycle to boot HDFR"

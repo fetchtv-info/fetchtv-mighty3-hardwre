@@ -98,6 +98,19 @@ with no dependencies at all. See [`docs/DESIGN.md`](docs/DESIGN.md).
 | `docs/` | Design notes |
 | `build.py`, `build.ps1` | One-command build |
 
+# NOTE: The vendor's root-partition formatter
+
+`/home/hybroad/local.rc` calls `mkfs.ext4` on the `/root` partition -- where HDFR installs -- in
+three places, and one is reachable by accident. The guard under the boot-time mount is dead code
+(`if [ "$?" != 32 ]` re-reads `$?` after the outer test has already run), so *any* failed mount of
+`/root` formats it. The other two are a `/root/format_flag` marker file and the factory UI exiting
+with status 142.
+
+`hdfr/boot/harden-localrc.sh` rewrites those to an `e2fsck -p` followed by a remount, a second
+`/root/ALLOW_FORMAT` marker, and a logged no-op. `install.sh` runs it when staged. It is idempotent,
+backs up to `local.rc.bak-<timestamp>`, and restores the original if the result fails a syntax check.
+A firmware update restores the stock file, so re-run the installer -- or just the script -- after one.
+
 ## How boot works
 
 `/usr/local/bin/nxserver/nxserver` is a four-branch shell hook (see `boot/nxserver`):
