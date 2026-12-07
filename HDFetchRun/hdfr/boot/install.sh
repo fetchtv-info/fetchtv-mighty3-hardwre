@@ -25,7 +25,7 @@ fail() { progress "stage=failed $*"; echo "install: $*" >&2; exit 1; }
 [ -r "$STAGE/app.js" ] || fail "no app.js in $STAGE"
 [ -r "$STAGE/ui.css" ] || fail "no ui.css in $STAGE"
 [ -r "$STAGE/nxserver" ] || fail "no boot hook in $STAGE"
-progress "stage=verified"
+progress "stage=payload_verified"
 
 mkdir -p "$ROOT/logs" "$ROOT/backup" "$ROOT/guide" || fail "cannot create $ROOT"
 # A CA bundle travels with the daemon: this box's own trust store predates the
@@ -80,10 +80,28 @@ echo "install: config check"
 progress "stage=hook"
 echo "install: writing boot hook (remount /usr rw)"
 mount -o remount,rw /usr || fail "remount /usr rw"
+# The hook we install execs nxserver.real, so that file must exist before the
+# launcher is replaced. On a stock box the only launcher is nxserver itself, so
+# keep a copy under the name the hook expects - without it the box has nothing
+# to fall back to and does not boot the vendor UI.
+if [ ! -f "$X/nxserver.real" ]; then
+    cp -p "$HOOK" "$X/nxserver.real" || { mount -o remount,ro /usr; fail "create nxserver.real"; }
+    sync
+    echo "install: preserved the vendor launcher as nxserver.real"
+fi
 cp "$STAGE/nxserver" "$X/nxserver.new" || { mount -o remount,ro /usr; fail "stage hook"; }
 chmod 755 "$X/nxserver.new" || { mount -o remount,ro /usr; fail "chmod hook"; }
 mv "$X/nxserver.new" "$X/nxserver" || { mount -o remount,ro /usr; fail "replace hook"; }
 sync
+# Verify before declaring success: if nxserver.real is missing or not executable
+# the boot would land nowhere, so put the vendor launcher back and fail loudly.
+if [ ! -x "$X/nxserver.real" ]; then
+    cp -p "$ROOT/backup/nxserver.orig" "$X/nxserver.new" 2>/dev/null && \
+        chmod 755 "$X/nxserver.new" && mv "$X/nxserver.new" "$X/nxserver"
+    sync
+    mount -o remount,ro /usr
+    fail "nxserver.real missing - vendor launcher restored"
+fi
 mount -o remount,ro /usr
 ls -l "$X" | grep -E 'nxserver' 
 # Second-hand boxes often arrive with the vendor UI's mute latched on
@@ -133,4 +151,14 @@ if [ -n "$INSTALLER" ]; then
 fi
 
 progress "stage=done"
-echo "install: done - power-cycle to boot HDFR"
+sync
+# The installer's instructions say the box reboots when done, so do it. HDFI_NOREBOOT
+# is for a console install where the operator wants to look at the box first.
+if [ "${HDFI_NOREBOOT:-0}" != "1" ]; then
+    progress "stage=rebooting"
+    echo "install: done - rebooting into HDFR"
+    sync
+    (sleep 3; reboot) >/dev/null 2>&1 &
+else
+    echo "install: done - power-cycle to boot HDFR"
+fi
