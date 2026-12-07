@@ -42,16 +42,23 @@ progress "stage=dns"
 # The box is going back to the vendor UI, which does need working DNS. Same rule
 # as install: only touch dns1 if it still names the installer host.
 INSTALLER=${HDFI_RESTORE_DNS:-}
-NET=/root/yx_config_network.ini
+# The installer's own upstream, when it knows one: the gateway is the usual DNS
+# server but not universally, and handing back a resolver that does not answer
+# leaves the box unable to reach the vendor.
+TO=${HDFI_RESTORE_DNS_TO:-}
+NET=${HDFI_NET_INI:-/root/yx_config_network.ini}   # overridable for tests
 if [ -n "$INSTALLER" ]; then
     CUR=`sed -n 's/^dns1=//p' "$NET" 2>/dev/null`
     if [ "$CUR" = "$INSTALLER" ]; then
         GW=`sed -n 's/^gate_address=//p' "$NET" 2>/dev/null`
-        if [ -n "$GW" ]; then
-            sed -i "s/^dns1=.*/dns1=$GW/" "$NET"
+        TARGET=$TO
+        WHAT="the installer's upstream"
+        if [ -z "$TARGET" ]; then TARGET=$GW; WHAT="the gateway"; fi
+        if [ -n "$TARGET" ]; then
+            sed -i "s/^dns1=.*/dns1=$TARGET/" "$NET"
             sync
-            progress "stage=dns_restored_$GW"
-            echo "uninstall: DNS handed back to the gateway ($GW)"
+            progress "stage=dns_restored_$TARGET"
+            echo "%s: DNS handed back to $WHAT ($TARGET)"
         fi
     fi
 fi
