@@ -126,7 +126,6 @@ if [ -x "$STAGE/harden-localrc.sh" ]; then
     "$STAGE/harden-localrc.sh" || echo "install: local.rc hardening FAILED (see above)" >&2
 fi
 
-progress "stage=done"
 progress "stage=dns"
 # Hand the box back to the network it came from. The installer had to point the
 # box's DNS at the laptop, and a departed laptop is a dead resolver. If dns1 still

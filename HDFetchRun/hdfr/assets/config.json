@@ -1,6 +1,6 @@
 {
   "http_port": 8080,
-  "friendly_name": "FetchTV M616T",
+  "friendly_name": "HDFetchRun",
   "device_id": "00000000",
   "log_max_bytes": 262144,
   "log_keep": 3,

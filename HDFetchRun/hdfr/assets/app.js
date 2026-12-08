@@ -28,7 +28,8 @@
   var STAGE_MAX_MS = 240000; // hard cap per stage
   var OSD_MS = 3000;
 
-  var osdEl, osdCh, osdName, menuEl, menuRows, msgEl;
+  var osdEl, osdCh, osdName, menuEl, menuBody, menuTabs, menuDev, menuLive, menuFoot, msgEl;
+  var modalEl, modalTitle, modalList, modalHint;
   var p = null;
   var channels = [];
   var idx = 0;
@@ -217,24 +218,17 @@
 
   /* ---------- menu ----------------------------------------------------- */
 
-  function menuItems() {
-    var items = [
-      { k: "Jellyfin", v: daemonUrl() || "unknown", act: null },
-      { k: "IPTV playlist", v: daemonUrl() ? daemonUrl() + "playlist.m3u" : "unknown", act: null },
-      { k: "XMLTV guide", v: daemonUrl() ? daemonUrl() + "guide.xml" : "unknown", act: null },
-      { k: "Channels", v: channels.length + " stored", act: null },
-      { k: "Scan for channels", v: "clears the list, stops live TV", act: askScan },
-      { k: "Refresh guide", v: guideSummary(), act: refreshGuide },
-      { k: "Guide city", v: (guide && guide.city) || "?", act: openCityPicker },
-      { k: "Stream Limit (h)", v: limitLabel(daemon.max_stream_h || 0), act: openLimitPicker },
-      { k: "Debug harness", v: daemon.debug ? "on" : "off", act: toggleDebug },
-      { k: "Tuned channels", v: (daemon.streams && daemon.streams.length) ? daemon.streams.join(", ") : "none", act: null },
-      { k: "Viewing Live", v: viewingSummary(), act: null },
-      { k: "Recording tuners", v: daemon.tuner_warning ? daemon.tuner_warning : "ok", act: null },
-      { k: "Boot count", v: (daemon.boot_count || 0) + " of 3 (resets after 90s)", act: null },
-      { k: "Version", v: (daemon.version || "?") + "  (phase " + (daemon.phase || "?") + ")", act: null }
-    ];
-    return items;
+  /* Pages are data, not markup: a new page is a name in TABS and a branch in
+     buildMenu. LEFT/RIGHT changes page, UP/DOWN moves inside it, OK activates,
+     Back closes - the same remote grammar the single-column menu used. */
+  var TABS = ["Status", "Setup"];
+  var tabIdx = 0;
+
+  /* The vendor's name is not ours to advertise: drop the brand if a config still
+     carries it, and fall back to the product's own name. */
+  function deviceName(s) {
+    var n = String(s || "").replace(/^\s*FetchTV\s*/i, "").trim();
+    return n || "HDFetchRun";
   }
 
   function daemonUrl() {
@@ -242,36 +236,277 @@
     return "http://" + daemon.ip + ":" + daemon.http_port + "/";
   }
 
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) { e.className = cls; }
+    if (text !== undefined && text !== null) { e.textContent = text; }
+    return e;
+  }
+
+  function hms(sec) {
+    sec = Math.floor(sec || 0);
+    var h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), x = sec % 60;
+    function two(n) { return n < 10 ? "0" + n : "" + n; }
+    return two(h) + ":" + two(m) + ":" + two(x);
+  }
+
+  function lblRow(left, right) {
+    var r = el("div", "lblrow");
+    r.appendChild(el("div", "lbl", left));
+    if (right) { r.appendChild(el("div", "lbl", right)); }
+    return r;
+  }
+
+  function infoRow(k, v, mono) {
+    var r = el("div", "row");
+    r.appendChild(el("div", "k", k));
+    r.appendChild(el("div", mono ? "v mono" : "v", v));
+    return r;
+  }
+
+  function actionRow(k, v, act) {
+    var r = el("div", "row act");
+    r.appendChild(el("div", "k", k));
+    r.appendChild(el("div", "v", v));
+    r.appendChild(el("div", "chev", "\u203A"));
+    r.act = act;
+    return r;
+  }
+
+  /* The live pump serves several services per tuned multiplex, so the card is
+     one block per tuner - the tuner count bounds blocks, not channels. */
+  var NAMES_PER_BLOCK = 4;
+
+  /* One box per tuner, idle ones included, mirroring the admin page: the box
+     always shows its capacity, not just what happens to be busy. The live pump
+     serves several services per mux, so a busy box lists them (folded when two
+     viewers pull the same service). */
+  function tunedBlocks() {
+    var wrap = el("div", "slots");
+    var pump = daemon.pump || [];
+    var n = daemon.tuner_count || 3;
+    var byNum = {}, i, j;
+    for (i = 0; i < pump.length; i++) { byNum[pump[i].tuner] = pump[i]; }
+
+    /* Recorder engine: the daemon only has sentences ("tuner3: 177.500 MHz, lcn 74
+       7mate Adelaide (1 viewer)"), so read those back into the same card shape. */
+    if (!pump.length && daemon.slots && daemon.slots.length) {
+      for (i = 0; i < daemon.slots.length; i++) {
+        var m = /tuner(\d+): ([\d.]+) MHz, (.*) \((\d+) viewer/.exec(String(daemon.slots[i]));
+        if (m) {
+          byNum[parseInt(m[1], 10)] = {
+            tuner: parseInt(m[1], 10), freq: parseFloat(m[2]) * 1000,
+            viewers: parseInt(m[4], 10), text: m[3]
+          };
+        }
+      }
+    }
+
+    for (i = 0; i < n; i++) {
+      var num = i + 2;                     /* the box's tuners are 2, 3, 4 */
+      var t = byNum[num];
+      var card = el("div", t ? "slot" : "slot idle");
+
+      var top = el("div", "stop");
+      top.appendChild(el("span", "", "tuner " + num));
+      top.appendChild(el("span", "", t ? (t.freq / 1000).toFixed(3) + " MHz" : "idle"));
+      card.appendChild(top);
+
+      var count = el("div", "snum", String(t ? t.viewers : 0));
+      count.appendChild(el("em", "", t && t.viewers === 1 ? "viewer" : "viewers"));
+      card.appendChild(count);
+
+      var subs = [];
+      if (t && t.text) {
+        subs = [String(t.text).length > 52 ? String(t.text).slice(0, 52) + "\u2026" : String(t.text)];
+      } else if (t) {
+        var raw = t.channels || [], seen = {}, list = [];
+        for (j = 0; j < raw.length; j++) {
+          var key = raw[j].sid !== undefined ? raw[j].sid : raw[j].lcn;
+          if (seen[key] !== undefined) { list[seen[key]].n++; continue; }
+          seen[key] = list.length;
+          list.push({ lcn: raw[j].lcn, name: raw[j].name, n: 1 });
+        }
+        for (j = 0; j < list.length; j++) {
+          subs.push("lcn " + list[j].lcn + " " + (list[j].name || "") +
+            (list[j].n > 1 ? " \u00d7" + list[j].n : ""));
+        }
+        if (subs.length > 2) {
+          subs = subs.slice(0, 2);
+          subs.push("+" + (list.length - 2) + " more");
+        }
+      }
+      card.appendChild(el("div", "ssub", t ? subs.join("  \u00b7  ") : "no stream"));
+      wrap.appendChild(card);
+    }
+    return wrap;
+  }
+
   function buildMenu() {
-    var items = menuItems();
-    var actionable = [];
-    menuRows.innerHTML = "";
-    for (var i = 0; i < items.length; i++) {
-      var tr = document.createElement("tr");
-      var tdK = document.createElement("td");
-      tdK.className = "k";
-      tdK.textContent = items[i].k + (items[i].act ? "  *" : "");
-      var tdV = document.createElement("td");
-      tdV.className = "v";
-      tdV.textContent = items[i].v;
-      tr.appendChild(tdK);
-      tr.appendChild(tdV);
-      if (items[i].act) { actionable.push({ row: tr, act: items[i].act }); }
-      menuRows.appendChild(tr);
+    if (!menuBody) { return []; }
+    var body = menuBody;
+    body.innerHTML = "";
+    var acts = [];
+    var i;
+
+    menuTabs.innerHTML = "";
+    for (i = 0; i < TABS.length; i++) {
+      menuTabs.appendChild(el("div", i === tabIdx ? "tab on" : "tab", TABS[i]));
     }
-    if (menuSel >= actionable.length) { menuSel = actionable.length - 1; }
+
+    var eng = daemon.engine === "recpump" ? "recpump" : "recorder";
+    var streams = (daemon.streams && daemon.streams.length) || 0;
+    var devName = deviceName(daemon.friendly_name);
+    var devBits = [];
+    if (devName !== "HDFetchRun") { devBits.push(devName); }   /* no "HDFetchRun · HDFetchRun" */
+    if (daemon.ip && daemon.ip !== "no address yet") { devBits.push(daemon.ip); }
+    menuDev.textContent = devBits.join(" \u00b7 ");
+    menuLive.textContent = eng + (streams ? " \u00b7 " + streams + " stream" + (streams === 1 ? "" : "s") : "");
+
+    if (tabIdx === 0) {
+      /* Two boxes across the top (what the box is showing, how fresh the guide
+         is), then the tuned multiplexes, the feeds as three boxes, and the
+         actions as boxes - the same grouping as the mock, not one long list. */
+      var cols = el("div", "cols");
+
+      var live = el("div", "card");
+      live.appendChild(el("div", "lbl", "Viewing live"));
+      var v = daemon.viewing_lcn;
+      live.appendChild(el("div", "hero", v && v.lcn ? ("lcn " + v.lcn + " \u00b7 " + (v.name || "")) : "nothing tuned"));
+      var lsub = el("div", "sub");
+      lsub.appendChild(el("small", "", "on the box's own tuner"));
+      live.appendChild(lsub);
+      cols.appendChild(live);
+
+      var gcard = el("div", "card");
+      gcard.appendChild(el("div", "lbl", "Guide"));
+      var g1 = el("div", "row");
+      g1.appendChild(el("div", "k", "Refreshed"));
+      g1.appendChild(el("div", "v", guideSummary()));
+      gcard.appendChild(g1);
+      if (guide && guide.last_error) {
+        var err = String(guide.last_error);
+        if (err.length > 70) { err = err.slice(0, 70) + "\u2026"; }
+        var g2 = el("div", "row");
+        g2.appendChild(el("div", "k", "Last error"));
+        g2.appendChild(el("div", "v mono", err));
+        gcard.appendChild(g2);
+      } else {
+        var g3 = el("div", "row");
+        g3.appendChild(el("div", "k", "Source"));
+        g3.appendChild(el("div", "v", (guide && guide.source) || "xmltv.net"));
+        gcard.appendChild(g3);
+      }
+      cols.appendChild(gcard);
+      body.appendChild(cols);
+
+      body.appendChild(el("div", "lbl", "Tuned"));
+      body.appendChild(tunedBlocks());
+
+      body.appendChild(el("div", "lbl", "Feeds"));
+      var feeds = el("div", "feeds");
+      var feed3 = [
+        ["HDHomeRun tuner", "add to Jellyfin", daemonUrl() || "unknown"],
+        ["XMLTV guide", "EPG for Jellyfin / TVH", daemonUrl() ? daemonUrl() + "guide.xml" : "unknown"],
+        ["Playlist", "m3u for Kodi / VLC", daemonUrl() ? daemonUrl() + "playlist.m3u" : "unknown"]
+      ];
+      for (i = 0; i < feed3.length; i++) {
+        var f = el("div", "feed");
+        f.appendChild(el("div", "n", feed3[i][0]));
+        f.appendChild(el("div", "d", feed3[i][1]));
+        f.appendChild(el("code", "", feed3[i][2]));
+        feeds.appendChild(f);
+      }
+      body.appendChild(feeds);
+
+      /* Actions on the left half; the right half answers "how is the box doing"
+         rather than leaving a hole. */
+      body.appendChild(lblRow("Operate", "Box"));
+      var ops = el("div", "cols");
+      var actcol = el("div", "actcol");
+      var a1 = actionRow("Channel scan", "tune every mux", askScan);
+      var a2 = actionRow("Refresh guide", (guide && guide.size ? Math.round(guide.size / 1048576) + " MB download" : "download the EPG"), refreshGuide);
+      actcol.appendChild(a1);
+      actcol.appendChild(a2);
+      ops.appendChild(actcol);
+      acts.push(a1, a2);
+
+      var busy = (daemon.pump && daemon.pump.length) || (daemon.slots ? daemon.slots.length : 0);
+      var bcard = el("div", "card");
+      bcard.appendChild(infoRow("PVR disk", daemon.pvr_free_gb ? (Math.round(daemon.pvr_free_gb) + " GB free" + (daemon.pvr_low ? " \u00b7 low" : "")) : "unknown"));
+      bcard.appendChild(infoRow("Channels", (daemon.channels_enabled || 0) + " advertised \u00b7 " + (daemon.channels_total || 0) + " stored"));
+      bcard.appendChild(infoRow("Tuners", busy + " of " + (daemon.tuner_count || 3) + " busy"));
+      var lr = daemon.last_report;
+      bcard.appendChild(infoRow("Last report", lr ? (lr.cmd + " " + (lr.ok ? "ok" : "failed")) : "none yet"));
+      if (daemon.debug) {
+        bcard.appendChild(el("div", "dbgwarn", "Remote debug enabled \u00b7 telnet on 2323"));
+      }
+      ops.appendChild(bcard);
+      body.appendChild(ops);
+
+    } else {
+      body.appendChild(el("div", "lbl", "Network"));
+      var netRow = actionRow("Network", netSummary(), openNetwork);
+      var ncard = el("div", "card");
+      ncard.appendChild(netRow);
+      body.appendChild(ncard);
+
+      body.appendChild(el("div", "lbl", "Device"));
+      var dcard = el("div", "cols");
+      var d1 = el("div", "card");
+      d1.appendChild(infoRow("Device ID", daemon.device_id || "?"));
+      d1.appendChild(infoRow("Firmware", daemon.version || "?"));
+      dcard.appendChild(d1);
+      var d2 = el("div", "card");
+      d2.appendChild(infoRow("Live path", eng));
+      d2.appendChild(infoRow("Boots", String(daemon.boot_count || 0)));
+      dcard.appendChild(d2);
+      body.appendChild(dcard);
+
+      acts.push(netRow);
+
+      body.appendChild(el("div", "lbl", "Controls"));
+      var ctl = el("div", "cols");
+      var ccol = el("div", "actcol");
+      var c1 = actionRow("Guide city", (guide && guide.city) || "?", openCityPicker);
+      var c2 = actionRow("Stream limit", limitLabel(daemon.max_stream_h || 0), openLimitPicker);
+      var c3 = actionRow("Debug harness", daemon.debug ? "on \u00b7 applies at next boot" : "off", toggleDebug);
+      ccol.appendChild(c1);
+      ccol.appendChild(c2);
+      ccol.appendChild(c3);
+      ctl.appendChild(ccol);
+
+      var gcard2 = el("div", "card");
+      gcard2.appendChild(el("div", "lbl", "Guide"));
+      gcard2.appendChild(infoRow("City", (guide && guide.city) || "?"));
+      gcard2.appendChild(infoRow("Source", (guide && guide.source) || "xmltv.net"));
+      gcard2.appendChild(infoRow("Size", guide && guide.size ? Math.round(guide.size / 1048576) + " MB" : "not downloaded"));
+      gcard2.appendChild(infoRow("Refreshed", guideSummary()));
+      ctl.appendChild(gcard2);
+      body.appendChild(ctl);
+      acts.push(c1, c2, c3);
+    }
+
+    if (menuSel >= acts.length) { menuSel = acts.length - 1; }
     if (menuSel < 0) { menuSel = 0; }
-    for (var j = 0; j < actionable.length; j++) {
-      if (j === menuSel) { actionable[j].row.className = "sel"; }
+    for (i = 0; i < acts.length; i++) {
+      if (i === menuSel) { acts[i].className = "row act sel"; }
     }
-    return actionable;
+
+    menuFoot.textContent = "uptime " + hms(daemon.uptime_s) +
+      "  \u00b7  v" + (daemon.version || "?");
+    return acts;
   }
 
   function openMenu() {
     mode = "menu";
+    tabIdx = 0;
+    menuSel = 0;
     hideOsd();
+    hideMsg();
     buildMenu();
     menuEl.className = "";
+    fetchState();          /* the menu should never show a stale page */
     log("menu open");
   }
 
@@ -306,25 +541,258 @@
     for (var i = 0; i < streamLimits.length; i++) {
       if (streamLimits[i] === cur) { limitSel = i; }
     }
+    showModal("Stream limit", "");
     renderLimit();
     menuEl.className = "";
     log("stream limit picker");
   }
 
+  /* A picker is a popup over the menu: a short list with two independent marks -
+     the value that is stored now ("current") and the row the remote is on (sel). */
+  var DEFAULT_HINT = "up/down: move \u00b7 OK: choose \u00b7 back: cancel";
+  function showModal(title, hint) {
+    modalTitle.textContent = title;
+    modalHint.textContent = hint || DEFAULT_HINT;
+    modalEl.className = "";
+  }
+  function hideModal() { modalEl.className = "hidden"; }
+
+  function pickRow(label, isCurrent, isSel) {
+    var r = el("div", "mrow" + (isSel ? " sel" : ""));
+    r.appendChild(el("div", "", label));
+    if (isCurrent) { r.appendChild(el("div", "cur", "current")); }
+    return r;
+  }
+
+  /* Network: one line of what the box is using, and a popup for the mode. The
+     values come from the daemon (interface, route table, resolv.conf); nothing
+     here changes the kernel - a wrong static address locks the box off the LAN. */
+  function netSummary() {
+    var n = daemon.network || {};
+    var bits = [];
+    if (n.ip) { bits.push(n.ip + (n.mask ? " \u00b7 " + n.mask : "")); }
+    if (n.gateway) { bits.push("gw " + n.gateway); }
+    if (n.dns && n.dns.length) { bits.push("dns " + n.dns.join(" ")); }
+    return bits.join(" \u00b7 ") || "no address";
+  }
+
+  var NET_MODES = [
+    { id: "dhcp", label: "Automatic (DHCP)" },
+    { id: "manual", label: "Manual (static)" }
+  ];
+  var netSel = 0;
+
+  function openNetwork() {
+    mode = "net";
+    hideOsd();
+    var cur = (daemon.network && daemon.network.mode) || "dhcp";
+    netSel = (cur === "manual") ? 1 : 0;
+    showModal("Network", "");
+    renderNetwork();
+    menuEl.className = "";
+    log("network popup");
+  }
+
+  /* Manual entry without a keyboard, in two levels: the field list (up/down, OK to
+     open) and the octets inside a field (left/right picks one, up/down changes it,
+     ch+/ch- by ten, OK returns). Every key used is one this remote already sends. */
+  var NET_EDIT = null;
+  var NET_FIELD_ORDER = ["ip", "mask", "gateway", "dns", "save"];
+  var NET_FIELD_LABEL = { ip: "Address", mask: "Subnet mask", gateway: "Gateway", dns: "DNS", save: "Save" };
+
+  function netOctets(str) {
+    var parts = String(str || "").split(".");
+    var out = [];
+    for (var i = 0; i < 4; i++) {
+      var n = parseInt(parts[i], 10);
+      out.push(isNaN(n) || n < 0 || n > 255 ? 0 : n);
+    }
+    return out;
+  }
+
+  function netJoin(arr) { return arr.join("."); }
+
+  function openNetEditor() {
+    var n = daemon.network || {};
+    var seed = n.pending || n;
+    /* dns is an array in the live state and a bare string in a pending entry;
+       taking [0] of the string yielded its first character ("1" -> 1.0.0.0). */
+    var seedDNS = (Object.prototype.toString.call(seed.dns) === "[object Array]")
+      ? (seed.dns[0] || "") : (seed.dns || "");
+    NET_EDIT = {
+      field: 0,
+      octet: 0,
+      editing: false,
+      err: "",
+      vals: {
+        ip: netOctets(seed.ip || "192.168.1.100"),
+        mask: netOctets(seed.mask || "255.255.255.0"),
+        gateway: netOctets(seed.gateway || "192.168.1.1"),
+        dns: netOctets(seedDNS || "1.1.1.1")
+      }
+    };
+    mode = "netedit";
+    showModal("Network \u00b7 manual");
+    renderNetEditor();
+  }
+
+  function netHint() {
+    modalHint.textContent = NET_EDIT.editing
+      ? "left/right octet \u00b7 up/down \u00b1 1 \u00b7 ch+/ch- \u00b1 10 \u00b7 OK done \u00b7 back up"
+      : "up/down field \u00b7 OK open or save \u00b7 back cancel";
+  }
+
+  function renderNetEditor() {
+    modalList.innerHTML = "";
+    var e = NET_EDIT;
+    for (var f = 0; f < NET_FIELD_ORDER.length; f++) {
+      var key = NET_FIELD_ORDER[f];
+      var here = (f === e.field);
+      var row = el("div", "erow" + (here ? (e.editing ? " editing" : " on") : ""));
+
+      if (key === "save") {
+        /* Show the exact strings that will be written: a value that looks right on
+           screen but is saved differently is the bug this line exists to expose. */
+        var what = netJoin(e.vals.ip) + " \u00b7 " + netJoin(e.vals.mask) + " \u00b7 gw " +
+          netJoin(e.vals.gateway) + " \u00b7 dns " + netJoin(e.vals.dns);
+        row.className += " esave";
+        row.appendChild(el("div", "elabel", "Save"));
+        row.appendChild(el("div", "esavebody", e.err ? e.err : what));
+        if (e.err) { row.lastChild.className = "esavebody err"; }
+        modalList.appendChild(row);
+        continue;
+      }
+
+      row.appendChild(el("div", "elabel", NET_FIELD_LABEL[key]));
+      var oct = el("div", "eocts");
+      for (var o = 0; o < 4; o++) {
+        var sel = here && e.editing && o === e.octet;
+        oct.appendChild(el("span", "eoct" + (sel ? " sel" : ""), String(e.vals[key][o])));
+        if (o < 3) { oct.appendChild(el("span", "edot", ".")); }
+      }
+      row.appendChild(oct);
+      modalList.appendChild(row);
+    }
+    netHint();
+  }
+
+  function netStepOctet(dir) {
+    var e = NET_EDIT;
+    e.octet = (e.octet + dir + 4) % 4;
+    e.err = "";
+    renderNetEditor();
+  }
+
+  function netAdjust(delta) {
+    var e = NET_EDIT;
+    if (!e.editing) { return; }
+    var key = NET_FIELD_ORDER[e.field];
+    if (key === "save") { return; }
+    var v = e.vals[key][e.octet] + delta;
+    if (v < 0) { v = 0; }
+    if (v > 255) { v = 255; }
+    e.vals[key][e.octet] = v;
+    e.err = "";
+    renderNetEditor();
+  }
+
+  function netMoveField(delta) {
+    var e = NET_EDIT;
+    e.field = (e.field + delta + NET_FIELD_ORDER.length) % NET_FIELD_ORDER.length;
+    e.octet = 0;
+    e.err = "";
+    renderNetEditor();
+  }
+
+  /* The same rules the daemon enforces; this copy exists so a mistake is visible
+     on the screen that made it, before anything is written. */
+  function netCheck() {
+    var e = NET_EDIT;
+    var ip = e.vals.ip, mask = e.vals.mask, gw = e.vals.gateway;
+    var toInt = function (a) { return ((a[0] << 24) >>> 0) + (a[1] << 16) + (a[2] << 8) + a[3]; };
+    var m = toInt(mask);
+    var inv = (~m) >>> 0;
+    if (((inv + 1) & inv) !== 0) { return "subnet mask is not contiguous"; }
+    var net = (toInt(ip) & m) >>> 0, bc = (net | inv) >>> 0;
+    var ipn = toInt(ip), gwn = toInt(gw);
+    if (ipn === net || ipn === bc) { return "address is the network or broadcast address"; }
+    if (gwn === ipn) { return "gateway cannot be the box's address"; }
+    if (((gwn & m) >>> 0) !== net) { return "gateway is outside this subnet"; }
+    if (gwn === net || gwn === bc) { return "gateway is the network or broadcast address"; }
+    return "";
+  }
+
+  function netSave() {
+    var e = NET_EDIT;
+    var bad = netCheck();
+    if (bad) { e.err = bad; renderNetEditor(); return; }
+    var body = JSON.stringify({
+      mode: "manual",
+      ip: netJoin(e.vals.ip),
+      mask: netJoin(e.vals.mask),
+      gateway: netJoin(e.vals.gateway),
+      dns: netJoin(e.vals.dns)
+    });
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/network", true);
+    x.setRequestHeader("Content-Type", "application/json");
+    x.onload = function () {
+      if (x.status === 200) {
+        log("network: manual " + body + " saved (applies at next boot)");
+        hideModal();
+        mode = "menu";
+        buildMenu();
+        toast("Saved \u00b7 applies at next reboot");
+        fetchState();
+      } else {
+        NET_EDIT.err = String(x.responseText || "save failed").slice(0, 90);
+        renderNetEditor();
+      }
+    };
+    x.send(body);
+  }
+
+  function renderNetwork() {
+    modalList.innerHTML = "";
+    var n = daemon.network || {};
+    var cur = n.mode || "dhcp";
+    for (var i = 0; i < NET_MODES.length; i++) {
+      modalList.appendChild(pickRow(NET_MODES[i].label, NET_MODES[i].id === cur, i === netSel));
+    }
+    modalList.appendChild(el("div", "mnote", "Wi-Fi is not supported on this box \u00b7 Ethernet required for streaming"));
+    if (n.ip) {
+      modalList.appendChild(el("div", "mnote", "in use: " + netSummary()));
+    }
+    if (n.pending) {
+      var p = n.pending;
+      modalList.appendChild(el("div", "mnext", "Next boot: " + p.ip + " \u00b7 " + p.mask +
+        " \u00b7 gw " + p.gateway + (p.dns ? " \u00b7 dns " + p.dns : "")));
+    }
+  }
+
+  function pickNetwork() {
+    var want = NET_MODES[netSel].id;
+    var cur = (daemon.network && daemon.network.mode) || "dhcp";
+    if (want === "manual") { openNetEditor(); return; }   /* even when it is current */
+    if (want === cur) { hideModal(); mode = "menu"; buildMenu(); return; }   /* values first */
+    /* Back to DHCP is always safe: the box gets an address whoever is serving. */
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/network", true);
+    x.setRequestHeader("Content-Type", "application/json");
+    x.onload = function () {
+      hideModal();
+      mode = "menu";
+      buildMenu();
+      toast(x.status === 200 ? "DHCP saved \u00b7 applies at next reboot" : "Could not save");
+    };
+    x.send(JSON.stringify({ mode: "dhcp" }));
+  }
+
   function renderLimit() {
-    menuRows.innerHTML = "";
+    modalList.innerHTML = "";
     for (var i = 0; i < streamLimits.length; i++) {
-      var tr = document.createElement("tr");
-      var tdK = document.createElement("td");
-      tdK.className = "k";
-      tdK.textContent = limitLabel(streamLimits[i]);
-      var tdV = document.createElement("td");
-      tdV.className = "v";
-      tdV.textContent = (streamLimits[i] === (daemon.max_stream_h || 0)) ? "current" : "";
-      tr.appendChild(tdK);
-      tr.appendChild(tdV);
-      if (i === limitSel) { tr.className = "sel"; }
-      menuRows.appendChild(tr);
+      modalList.appendChild(pickRow(limitLabel(streamLimits[i]),
+        streamLimits[i] === (daemon.max_stream_h || 0), i === limitSel));
     }
   }
 
@@ -336,6 +804,7 @@
       if (x.status === 200) {
         daemon.max_stream_h = v;
         log("stream limit -> " + limitLabel(v));
+        hideModal();
         mode = "menu";
         buildMenu();
       } else {
@@ -376,6 +845,13 @@
     x.onload = function () {
       if (x.status !== 200) return;
       try { guide = JSON.parse(x.responseText); } catch (e) { return; }
+      /* Keep an open city popup truthful: the current value may only arrive now. */
+      if (guide && cities.length) {
+        for (var i = 0; i < cities.length; i++) {
+          if (cities[i] === guide.city && mode === "picker") { citySel = i; }
+        }
+      }
+      if (mode === "picker") { renderPicker(); }
       buildMenu();
     };
     x.send();
@@ -406,6 +882,8 @@
       for (var i = 0; i < cities.length; i++) {
         if (guide && cities[i] === guide.city) { citySel = i; }
       }
+      /* The list can arrive after the popup opened; fill it in then. */
+      if (mode === "picker") { renderPicker(); }
     };
     x.send();
   }
@@ -414,20 +892,16 @@
     mode = "picker";
     hideOsd();
     if (!cities.length) { loadCities(); }
+    showModal("Guide city", "");
     renderPicker();
     menuEl.className = "";
     log("guide city picker");
   }
 
   function renderPicker() {
-    menuRows.innerHTML = "";
+    modalList.innerHTML = "";
     if (!cities.length) {
-      var wait = document.createElement("tr");
-      var td = document.createElement("td");
-      td.className = "k";
-      td.textContent = "loading city list...";
-      wait.appendChild(td);
-      menuRows.appendChild(wait);
+      modalList.appendChild(el("div", "mrow", "loading city list..."));
       return;
     }
     /* Scroll a window of rows: 51 cities is far too many to fit on a TV. */
@@ -435,17 +909,7 @@
     if (first < 0) { first = 0; }
     if (first > cities.length - PICKER_ROWS) { first = Math.max(0, cities.length - PICKER_ROWS); }
     for (var i = first; i < Math.min(cities.length, first + PICKER_ROWS); i++) {
-      var tr = document.createElement("tr");
-      var tdK = document.createElement("td");
-      tdK.className = "k";
-      tdK.textContent = cities[i];
-      var tdV = document.createElement("td");
-      tdV.className = "v";
-      tdV.textContent = (guide && cities[i] === guide.city) ? "current" : "";
-      tr.appendChild(tdK);
-      tr.appendChild(tdV);
-      if (i === citySel) { tr.className = "sel"; }
-      menuRows.appendChild(tr);
+      modalList.appendChild(pickRow(cities[i], !!(guide && cities[i] === guide.city), i === citySel));
     }
   }
 
@@ -457,6 +921,7 @@
     x.onload = function () {
       if (x.status === 200) {
         log("guide city -> " + name + " (downloading)");
+        hideModal();
         closeMenu();
         pollGuide();
         setTimeout(pollGuide, 4000);
@@ -924,6 +1389,15 @@
 
   /* ---------- keys ----------------------------------------------------- */
 
+  /* Support hook: lets a remote session read the page's state without a console
+     (the box has none). Read-only. */
+  window.__hdfr = {
+    mode: function () { return mode; },
+    tab: function () { return tabIdx; },
+    sel: function () { return menuSel; },
+    daemon: function () { return daemon; }
+  };
+
   function onKey(e) {
     var kc = (e && (e.keyCode || e.which)) || 0;
     var now = new Date().getTime();
@@ -949,8 +1423,41 @@
     }
     if (mode === "scan") { return; }        // ignore input while scanning
 
+    if (mode === "netedit") {
+      var E = NET_EDIT;
+      if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) {
+        if (E.editing) { E.editing = false; renderNetEditor(); return; }
+        hideModal(); mode = "net"; showModal("Network", ""); renderNetwork(); return;
+      }
+      if (E.editing) {
+        if (kc === K.LEFT) { netStepOctet(-1); return; }
+        if (kc === K.RIGHT) { netStepOctet(1); return; }
+        if (kc === K.UP) { netAdjust(1); return; }
+        if (kc === K.DOWN) { netAdjust(-1); return; }
+        if (kc === K.CHUP) { netAdjust(10); return; }
+        if (kc === K.CHDOWN) { netAdjust(-10); return; }
+        if (kc === K.OK) { E.editing = false; renderNetEditor(); return; }
+        return;
+      }
+      if (kc === K.UP || kc === K.CHUP) { netMoveField(-1); return; }
+      if (kc === K.DOWN || kc === K.CHDOWN) { netMoveField(1); return; }
+      if (kc === K.OK) {
+        if (NET_FIELD_ORDER[E.field] === "save") { netSave(); return; }
+        E.editing = true; E.octet = 0; renderNetEditor(); return;
+      }
+      return;
+    }
+
+    if (mode === "net") {
+      if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { hideModal(); mode = "menu"; buildMenu(); return; }
+      if (kc === K.UP || kc === K.CHUP) { netSel = (netSel - 1 + NET_MODES.length) % NET_MODES.length; renderNetwork(); return; }
+      if (kc === K.DOWN || kc === K.CHDOWN) { netSel = (netSel + 1) % NET_MODES.length; renderNetwork(); return; }
+      if (kc === K.OK) { pickNetwork(); return; }
+      return;
+    }
+
     if (mode === "limit") {
-      if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { mode = "menu"; buildMenu(); return; }
+      if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { hideModal(); mode = "menu"; buildMenu(); return; }
       if (kc === K.UP || kc === K.CHUP) { limitSel = (limitSel - 1 + streamLimits.length) % streamLimits.length; renderLimit(); return; }
       if (kc === K.DOWN || kc === K.CHDOWN) { limitSel = (limitSel + 1) % streamLimits.length; renderLimit(); return; }
       if (kc === K.OK) { pickLimit(); return; }
@@ -958,7 +1465,7 @@
     }
 
     if (mode === "picker") {
-      if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { mode = "menu"; buildMenu(); return; }
+      if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { hideModal(); mode = "menu"; buildMenu(); return; }
       if (!cities.length) { loadCities(); return; }
       if (kc === K.UP || kc === K.CHUP) { citySel = (citySel - 1 + cities.length) % cities.length; renderPicker(); return; }
       if (kc === K.DOWN || kc === K.CHDOWN) { citySel = (citySel + 1) % cities.length; renderPicker(); return; }
@@ -968,6 +1475,8 @@
 
     if (mode === "menu") {
       if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { closeMenu(); return; }
+      if (kc === K.LEFT) { tabIdx = (tabIdx - 1 + TABS.length) % TABS.length; menuSel = 0; buildMenu(); return; }
+      if (kc === K.RIGHT) { tabIdx = (tabIdx + 1) % TABS.length; menuSel = 0; buildMenu(); return; }
       var items = buildMenu();
       if (!items.length) { return; }
       if (kc === K.UP) { menuSel = (menuSel - 1 + items.length) % items.length; buildMenu(); return; }
@@ -1002,6 +1511,9 @@
         if (channels[idx] && channels[idx].lcn) { reportViewing(channels[idx]); }
       }
       if (mode === "menu") { buildMenu(); }
+      if (mode === "netedit") { renderNetEditor(); }
+      if (mode === "net") { renderNetwork(); }
+      if (mode === "limit") { renderLimit(); }
     };
     x.send();
   }
@@ -1011,7 +1523,15 @@
     osdCh = $("osd-ch");
     osdName = $("osd-name");
     menuEl = $("menu");
-    menuRows = $("menu-rows");
+    menuBody = $("menu-body");
+    menuTabs = $("menu-tabs");
+    menuDev = $("menu-dev");
+    menuLive = $("menu-live");
+    menuFoot = $("menu-foot");
+    modalEl = $("modal");
+    modalTitle = $("modal-title");
+    modalList = $("modal-list");
+    modalHint = $("modal-hint");
     msgEl = $("msg");
 
     try {
@@ -1034,6 +1554,14 @@
       mode = "error";
       showMsg("HDFetchRun: no AVPlayer", "the browser page loaded without the native bridge");
       log("boot: no AVPlayer");
+      /* Desktop review aid: a browser has no native bridge, so /ui/?menu=1 draws
+         the menu without a remote. The box never takes this path. */
+      if (/[?&]menu=1/.test(location.search)) { mode = "live"; openMenu(); }
+      /* Same idea for the popups: useful when talking someone through the menu. */
+      if (/[?&]picker=city/.test(location.search)) { openCityPicker(); }
+      if (/[?&]picker=limit/.test(location.search)) { openLimitPicker(); }
+      if (/[?&]picker=net/.test(location.search)) { openNetwork(); }
+      if (/[?&]editor=net/.test(location.search)) { setTimeout(openNetEditor, 800); }
       return;
     }
     try { p = new A(); } catch (e) {

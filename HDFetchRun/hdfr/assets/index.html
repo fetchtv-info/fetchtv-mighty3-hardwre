@@ -3,24 +3,40 @@
 <head>
 <meta charset="utf-8">
 <title>HDFetchRun</title>
-<link rel="stylesheet" href="/ui.css">
+<link rel="stylesheet" href="/ui.css?v=14">
 </head>
 <body>
-<!-- The page is deliberately empty when idle: the video plane is composited
-     behind it, so anything drawn here shows as an overlay on live TV. -->
+<!-- The page is deliberately transparent when idle: the video plane is
+     composited behind it, so nothing is drawn until a key is pressed. -->
 <div id="osd" class="hidden">
   <div id="osd-ch">--</div>
   <div id="osd-name"></div>
 </div>
 
 <div id="menu" class="hidden">
-  <div class="title">HDFetchRun</div>
-  <table id="menu-rows"></table>
-  <div class="hint">up/down: move &nbsp; OK: select &nbsp; Back: close</div>
+  <div class="mh">
+    <div class="brand">HDFetchRun</div>
+    <div class="dev" id="menu-dev"></div>
+    <div class="live" id="menu-live"></div>
+  </div>
+  <div class="tabs" id="menu-tabs"></div>
+  <div class="mbody" id="menu-body"></div>
+  <div class="mf">
+    <span id="menu-foot"></span>
+    <span class="hint">left/right: pages &nbsp;&middot;&nbsp; up/down: move &nbsp;&middot;&nbsp; OK: select &nbsp;&middot;&nbsp; back: close</span>
+  </div>
+</div>
+
+<div id="modal" class="hidden">
+  <div class="mcard">
+    <div class="mtitle" id="modal-title"></div>
+    <div class="mlist" id="modal-list"></div>
+    <div class="mhint" id="modal-hint">up/down: move &nbsp;&middot;&nbsp; OK: choose &nbsp;&middot;&nbsp; back: cancel</div>
+  </div>
 </div>
 
 <div id="msg" class="hidden"></div>
 
-<script src="/app.js"></script>
+<script src="/app.js?v=14"></script>
 </body>
 </html>

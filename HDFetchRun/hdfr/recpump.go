@@ -363,6 +363,43 @@ func (h *hdhr) recpumpActive() []string {
 	return out
 }
 
+// pumpInfo is the same live-pump state as slotsInfo, but structured: one entry
+// per tuned multiplex with the services being pulled from it. The status page
+// renders blocks from this instead of parsing the sentence in slots - a mux can
+// carry six services, and the formatted string becomes unreadable that long.
+func (h *hdhr) pumpInfo() []map[string]any {
+	if h.cfg().StreamSource != "recpump" {
+		return nil
+	}
+	var out []map[string]any
+	for _, s := range h.recpumpSessions() {
+		chans := []map[string]any{}
+		for _, sub := range s.Subs {
+			lcn := h.progs.lcnFor(sub.Sid)
+			entry := map[string]any{"sid": sub.Sid}
+			if lcn != "" {
+				entry["name"] = h.channelName(lcn)
+				if n, err := strconv.Atoi(lcn); err == nil {
+					entry["lcn"] = n
+				} else {
+					entry["lcn"] = 0
+				}
+			} else {
+				entry["lcn"] = 0
+				entry["name"] = fmt.Sprintf("sid %d", sub.Sid)
+			}
+			chans = append(chans, entry)
+		}
+		out = append(out, map[string]any{
+			"tuner":    s.Tuner,
+			"freq":     s.Freq,
+			"viewers":  len(s.Subs),
+			"channels": chans,
+		})
+	}
+	return out
+}
+
 // recpumpSlots describes tuners in the slots format, so the menu shows what is
 // tuned even though this path uses no recording slot.
 func (h *hdhr) recpumpSlots() []string {

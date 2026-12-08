@@ -96,7 +96,7 @@ func defaultConfig() Config {
 		HTTPPort:     8080,
 		UIPort:       8081,
 		GuideOffset:  0,
-		FriendlyName: "FetchTV M616T",
+		FriendlyName: "HDFetchRun",
 		DeviceID:     "1064B1A0",
 		LogMaxBytes:  256 * 1024,
 		LogKeep:      3,

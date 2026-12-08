@@ -1,0 +1,10 @@
+{
+  "_comment": "Known-good vendor files from the reference box (firmware 3.7.12096). The installer refuses to run on a box whose values differ, because hdfrd's struct layouts come from the DWARF in play.",
+  "firmware": "3.7.12096",
+  "kernel": "4.1.20-1.9",
+  "files": {
+    "play": {"path": "/usr/local/bin/nxserver/play", "md5": "6cc9ecee8836f8bca0ea92183b9964fe"},
+    "libnexus": {"path": "/usr/local/lib/libnexus.so", "md5": "a7f3e36e4ee1372cb283d9e671f9c8fd"},
+    "libzebra": {"path": "/home/hybroad/lib/libzebra.so", "md5": "def67f12f0e69c5253d387426aa489c2"}
+  }
+}

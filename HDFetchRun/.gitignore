@@ -16,3 +16,4 @@ __pycache__/
 # local logs and device state
 *.log
 logs/
+dist/

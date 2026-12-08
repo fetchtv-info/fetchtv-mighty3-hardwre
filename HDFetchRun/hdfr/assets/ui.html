@@ -193,13 +193,15 @@ async function load(){
 function renderStatus(){
   const port=S.http_port, base='http://'+S.ip+':'+port;
   document.getElementById('friendly').textContent='HDFetchRun';
-  document.getElementById('subtitle').textContent=S.friendly_name+' · '+S.ip;
+  var dev=deviceName(S.friendly_name);
+  document.getElementById('subtitle').textContent=(dev==='HDFetchRun'?'':dev+' · ')+S.ip;
   document.getElementById('headmeta').innerHTML='device <b>'+esc(S.device_id)+'</b><br>v'+esc(S.version);
 
   const v=S.viewing_lcn;
   document.getElementById('viewing').textContent = v && v.lcn ? (v.lcn+' · '+v.name) : 'nothing on the box tuner';
   const streams=(S.streams||[]).length;
-  document.getElementById('engine').textContent = streams? ('recpump · '+streams+' stream'+(streams>1?'s':'')) : 'no streams';
+  const eng = S.engine || 'recorder';
+  document.getElementById('engine').textContent = streams? (eng+' · '+streams+' stream'+(streams>1?'s':'')) : 'no streams';
 
   const slots=document.getElementById('slots');
   const rows=S.slots||[];
@@ -250,6 +252,10 @@ function renderStatus(){
     lb.textContent = L.running ? ('Learning '+L.done+'/'+L.total)
       : (L.unmapped ? ('Learn '+L.unmapped+' unmapped') : 'All learned');
   }
+}
+function deviceName(s){
+  var n=String(s||'').replace(/^\s*FetchTV\s*/i,'').trim();
+  return n||'HDFetchRun';
 }
 function link(name,desc,url){
   return '<div class="link"><div><div class="cname">'+name+'</div><div class="csub">'+desc+'</div></div>'+

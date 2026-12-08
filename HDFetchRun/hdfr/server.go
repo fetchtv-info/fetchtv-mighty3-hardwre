@@ -269,6 +269,12 @@ func serveHTTP(root string) error {
 			"config_error":  hd.cfgError(),
 			"aliases":       hd.aliasInfo(),
 			"unrecordable":  hd.audio.list(),
+			"engine":        engineName(cur.StreamSource),
+			"tuner_count":   tunerCount,
+			"channels_total":   len(hd.channelList()),
+			"channels_enabled": len(hd.streamableChannels()),
+			"network":          networkState("eth0"),
+			"pump":          hd.pumpInfo(),
 			"learn":         hd.learnSnapshot(),
 			"recorder_streams": hd.recorderStreams(),
 		}
@@ -385,6 +391,14 @@ func serveHTTP(root string) error {
 	// it); from the LAN only while the harness is enabled.
 	// /api/config writes one setting at a time and validates the whole file, so
 	// the on-box menu cannot leave a config the daemon would refuse to load.
+	mux.HandleFunc("/api/network", controlGuard(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, networkState("eth0"))
+			return
+		}
+		hd.handleNetworkSave(w, r)
+	}))
+
 	mux.HandleFunc("/api/config", controlGuard(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)

@@ -99,11 +99,21 @@ func (h *hdhr) uiState(started time.Time) map[string]any {
 		"unrecordable":  unrecordable,
 		"config_error":  h.cfgError(),
 		"guide_offset":  cur.GuideOffset,
+		"engine":        engineName(cur.StreamSource),
 		"groups":        groups,
 		"enabled":       enabled,
 		"learn":         h.learnSnapshot(),
 		"recorder_streams": h.recorderStreams(),
 	}
+}
+
+// engineName is what the status page calls the live path; anything unrecognised
+// is the recorder, which is the default.
+func engineName(src string) string {
+	if src == "recpump" {
+		return "recpump"
+	}
+	return "recorder"
 }
 
 // handleUILearn starts the learn pass from the admin page: the same pass the box
