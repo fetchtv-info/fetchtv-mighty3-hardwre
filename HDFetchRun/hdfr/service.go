@@ -246,6 +246,15 @@ func (pm *programMap) known(lcn string) bool {
 	return ok
 }
 
+// count reports how many channels have a program number. Used as evidence that the
+// recorder works: a box that can record thirty-four services is not "stuck", so a
+// single channel writing nothing is the channel's problem.
+func (pm *programMap) count() int {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	return len(pm.byLCN)
+}
+
 // String is for logs and diagnostics.
 func (pm *programMap) String(lcn string) string {
 	return strconv.Itoa(pm.get(lcn))

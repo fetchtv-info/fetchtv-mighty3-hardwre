@@ -166,17 +166,46 @@ func (h *hdhr) startLearn(trigger string) bool {
 	return true
 }
 
+// passVerdict lists the channels that wrote nothing while channels later in the
+// same pass did record. They are the service's problem, not the tuner's; a channel
+// that fails after every success cannot be told apart from a stuck tuner and is
+// left alone.
+func passVerdict(cands, failed []string, learnedAt map[string]int) []string {
+	var out []string
+	for _, lcn := range failed {
+		pos := -1
+		for i, c := range cands {
+			if c == lcn {
+				pos = i
+				break
+			}
+		}
+		if pos < 0 {
+			continue
+		}
+		for _, at := range learnedAt {
+			if at > pos {
+				out = append(out, lcn)
+				break
+			}
+		}
+	}
+	return out
+}
+
 func (h *hdhr) learnLoop(cands []string) {
 	l := h.learn
 	learned := 0
 	failed := []string{}
-	for _, lcn := range cands {
+	learnedAt := map[string]int{}   // lcn -> position in the pass when it succeeded
+	for i, lcn := range cands {
 		l.mu.Lock()
 		l.current = lcn
 		l.mu.Unlock()
 
 		if h.learnOne(lcn) {
 			learned++
+			learnedAt[lcn] = i
 		} else {
 			failed = append(failed, lcn)
 		}
@@ -186,6 +215,20 @@ func (h *hdhr) learnLoop(cands []string) {
 		l.learned = learned
 		l.failed = failed
 		l.mu.Unlock()
+	}
+
+	/* A channel that wrote nothing, followed later in the same pass by one that
+	   recorded, is not evidence of a stuck tuner: the box could record after that
+	   point, so the service is what cannot be recorded. Mark it here rather than
+	   waiting for a stream attempt to prove it twice - on a fresh install the
+	   failure happens before anything has recorded, so the streaming path sees
+	   "recorder never proven" and blames the tuner. */
+	dropped := []string{}
+	for _, lcn := range passVerdict(cands, failed, learnedAt) {
+		if h.audio.learn(lcn, h.channelName(lcn)) {
+			dropped = append(dropped, lcn)
+			h.log.Printf("learn: lcn %s wrote nothing while later channels recorded - marking it unrecordable (state/%s)", lcn, audioOnlyStateName)
+		}
 	}
 
 	at := time.Now().UTC().Format(time.RFC3339)
@@ -200,6 +243,21 @@ func (h *hdhr) learnLoop(cands []string) {
 
 	h.saveLearn(attempts, at, learned, failed)
 	h.log.Printf("learn: pass finished - %d of %d learned, %d failed", learned, len(cands), len(failed))
+	if len(dropped) > 0 {
+		// The verdict came from this pass, so any "tuner appears stuck" warning that
+		// named one of these channels was the wrong conclusion.
+		h.mu.Lock()
+		if w := h.tunerWarn; w != nil {
+			for _, lcn := range dropped {
+				if w.LCN == lcn {
+					h.tunerWarn = nil
+					h.log.Printf("tuners: clearing the stuck-tuner warning for lcn %s - it is unrecordable, not a tuner fault", lcn)
+					break
+				}
+			}
+		}
+		h.mu.Unlock()
+	}
 	if len(failed) > 0 {
 		h.log.Printf("learn: still unlearned: %v", failed)
 	}

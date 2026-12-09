@@ -50,6 +50,12 @@ func startUI(hd *hdhr, log *Logger, started time.Time) {
 	mux.HandleFunc("/api/ui/learn", func(w http.ResponseWriter, r *http.Request) {
 		hd.handleUILearn(w, r)
 	})
+	// Software updates. The POSTs carry the device id (see needDevice) and never
+	// reboot the box themselves: the operator decides when.
+	mux.HandleFunc("/api/ui/update", hd.handleUpdateState)
+	mux.HandleFunc("/api/ui/update/upload", hd.handleUpdateUpload)
+	mux.HandleFunc("/api/ui/update/install", hd.handleUpdateInstall)
+	mux.HandleFunc("/api/ui/update/rollback", hd.handleUpdateRollback)
 	srv := &http.Server{
 		Addr:              net.JoinHostPort("0.0.0.0", strconv.Itoa(port)),
 		Handler:           mux,

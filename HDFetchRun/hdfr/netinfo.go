@@ -47,6 +47,10 @@ type networkInfo struct {
 	LinkUp  bool     `json:"link_up"`
 	WiFi    bool     `json:"wifi"`  // this product has no usable Wi-Fi
 	Pending *pendingNet `json:"pending,omitempty"`
+	/* File is what /root/yx_config_network.ini says whenever it holds a static
+	   configuration - whether or not it matches the interface. The editor seeds
+	   from this so the fields show the stored settings, not what DHCP handed out. */
+	File *pendingNet `json:"file,omitempty"`
 }
 
 // readNetworkIni returns the key/value pairs of the vendor's network file.
@@ -144,6 +148,7 @@ func networkState(ifaceName string) networkInfo {
 		if p.DNS == "0.0.0.0" {
 			p.DNS = ""
 		}
+		info.File = p
 		/* Only worth showing when it differs from what is running: after a boot
 		   the file and the interface agree and there is nothing pending. */
 		if p.IP != info.IPv4 || p.Mask != info.Mask || p.Gateway != info.Gateway {

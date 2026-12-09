@@ -1595,8 +1595,16 @@ func (h *hdhr) loadRecorderOK() {
 // channel out of the lineup.
 func (h *hdhr) recorderProven() bool {
 	h.recMu.Lock()
-	defer h.recMu.Unlock()
-	return !h.recOKAt.IsZero() && time.Since(h.recOKAt) < 60*time.Minute
+	ok := !h.recOKAt.IsZero() && time.Since(h.recOKAt) < 60*time.Minute
+	h.recMu.Unlock()
+	if ok {
+		return true
+	}
+	/* A map full of program numbers is proof too: those channels were recorded to
+	   be learned. Without this the first-boot learn pass could flag a single
+	   channel as a stuck tuner simply because nothing had recorded yet - which is
+	   how an audio service ended up carrying a "reboot the box" warning. */
+	return h.progs != nil && h.progs.count() >= 3
 }
 
 // noFileStrike counts consecutive starts for this channel that produced no file.

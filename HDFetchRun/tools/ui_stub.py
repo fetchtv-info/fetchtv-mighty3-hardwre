@@ -14,7 +14,13 @@ STATE = {
     "slots": ["tuner3: 177.500 MHz, lcn 74 7mate Adelaide, lcn 7 7 Adelaide (6 viewers)"],
     "network": {"iface": "eth0", "mac": "0c:56:5c:65:f2:27", "ip": "10.1.1.94",
                 "mask": "255.255.255.0", "prefix": 24, "gateway": "10.1.1.1",
-                "dns": ["10.1.1.1"], "mode": "dhcp", "link_up": True, "wifi": False},
+                "dns": ["10.1.1.1"], "mode": "manual", "link_up": True, "wifi": False,
+                # deliberately different from the live address: the editor must show
+                # what the file says, not what the interface has
+                "file": {"mode": "manual", "ip": "10.1.1.51", "mask": "255.255.255.0",
+                         "gateway": "10.1.1.254", "dns": "9.9.9.9"},
+                "pending": {"mode": "manual", "ip": "10.1.1.51", "mask": "255.255.255.0",
+                            "gateway": "10.1.1.254", "dns": "9.9.9.9"}},
     "pump": [],
     "viewing_lcn": {"lcn": 7, "name": "7 Adelaide"},
     "pvr_free_gb": 223.4, "pvr_low": False, "max_stream_h": 0,
@@ -53,6 +59,9 @@ class H(BaseHTTPRequestHandler):
         if p == "/frame.html":
             with open("/tmp/osd_frame.html", "rb") as fh:
                 return self._send(200, fh.read(), "text/html; charset=utf-8")
+        if p == "/api/network":
+            self._send(200, json.dumps(STATE["network"]))
+            return
         if p == "/api/state":
             return self._send(200, json.dumps(STATE))
         if p == "/api/guide":

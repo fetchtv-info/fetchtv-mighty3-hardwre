@@ -420,7 +420,9 @@ def cmd_install(sh: Shell, man: dict[str, str], start: bool, host: str) -> None:
         )
 
     say("    running the staged install.sh")
-    rc, out = sh.run(f"sh {STAGE}/install.sh {STAGE}", timeout=300)
+    # Never let a remote install reboot the box: this tool starts the daemon
+    # itself (--start) and a reboot would kill the session mid-stage.
+    rc, out = sh.run(f"HDFI_NOREBOOT=1 sh {STAGE}/install.sh {STAGE}", timeout=300)
     for line in out.replace("\r", "\n").split("\n"):
         if line.strip() and not line.startswith("sh-3.2#"):
             say("      " + line.strip())
