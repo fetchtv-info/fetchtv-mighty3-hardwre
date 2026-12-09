@@ -93,11 +93,18 @@ type bundleCheck struct {
 }
 
 type backupInfo struct {
-	Version string    `json:"version"`
+	ID      string    `json:"id"`      // directory name: what a restore is asked for
+	Version string    `json:"version"` // the build that was running
 	At      time.Time `json:"at"`
-	Files   []string  `json:"files"`
+	Files   []string  `json:"files"`   // what a restore puts back
+	OnDisk  int       `json:"on_disk"` // everything the directory holds
 	Dir     string    `json:"-"`
 }
+
+// maxBackups is how many pre-update states are kept. The copies live on the USB
+// disk (223 GB free), but a long series of test installs should not turn into a
+// library nobody reads.
+const maxBackups = 5
 
 // updateStore holds the one upload that is being considered and the state of the
 // install that may be running. One at a time: two installers writing the same
@@ -392,11 +399,22 @@ func md5File(path string) (string, error) {
 // snapshotCurrent copies the running files aside under their version, so the
 // previous build can be put back from the page without a bundle in hand.
 func (h *hdhr) snapshotCurrent() (*backupInfo, error) {
-	dir := filepath.Join(h.backupsDir(), version)
+	// The directory name carries the time as well as the version: reinstalling the
+	// same version (a rebuild, a test) must not overwrite the state it replaced.
+	at := time.Now()
+	id := version + "-" + at.Format("20060102-150405")
+	dir := filepath.Join(h.backupsDir(), id)
+	for n := 2; ; n++ {
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			break
+		}
+		id = fmt.Sprintf("%s-%s-%d", version, at.Format("20060102-150405"), n)
+		dir = filepath.Join(h.backupsDir(), id)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	info := &backupInfo{Version: version, At: time.Now(), Dir: dir}
+	info := &backupInfo{ID: id, Version: version, At: at, Dir: dir}
 	for _, name := range rollbackFiles {
 		src := filepath.Join(h.root, name)
 		if _, err := os.Stat(src); err != nil {
@@ -415,7 +433,28 @@ func (h *hdhr) snapshotCurrent() (*backupInfo, error) {
 	}
 	b, _ := json.MarshalIndent(info, "", " ")
 	_ = os.WriteFile(filepath.Join(dir, "backup.json"), b, 0o644)
+	h.pruneBackups()
 	return info, nil
+}
+
+// pruneBackups keeps the newest maxBackups directories and removes the rest. It is
+// called after a snapshot, so a failed install always leaves at least one usable
+// previous state.
+func (h *hdhr) pruneBackups() []string {
+	list := h.listBackups()
+	var removed []string
+	for i, b := range list {
+		if i < maxBackups {
+			continue
+		}
+		if err := os.RemoveAll(b.Dir); err == nil {
+			removed = append(removed, b.ID)
+			if h.log != nil {
+				h.log.Printf("update: removed old backup %s (keeping %d)", b.ID, maxBackups)
+			}
+		}
+	}
+	return removed
 }
 
 func (h *hdhr) listBackups() []backupInfo {
@@ -429,14 +468,23 @@ func (h *hdhr) listBackups() []backupInfo {
 			continue
 		}
 		dir := filepath.Join(h.backupsDir(), e.Name())
-		info := backupInfo{Version: e.Name(), Dir: dir}
+		info := backupInfo{ID: e.Name(), Version: e.Name(), Dir: dir}
 		if raw, err := os.ReadFile(filepath.Join(dir, "backup.json")); err == nil {
 			_ = json.Unmarshal(raw, &info)
-			info.Dir = dir
 		}
+		info.ID, info.Dir = e.Name(), dir
 		if info.At.IsZero() {
 			if fi, err := os.Stat(dir); err == nil {
 				info.At = fi.ModTime()
+			}
+		}
+		// Count what is really there: the directory also holds backup.json and the
+		// install.sh the backup was taken with, which a restore does not write back.
+		if entries, err := os.ReadDir(dir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() {
+					info.OnDisk++
+				}
 			}
 		}
 		out = append(out, info)
@@ -798,7 +846,7 @@ func (h *hdhr) handleUpdateRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := r.URL.Query().Get("version")
-	if v == "" || strings.ContainsAny(v, "/\\") {
+	if v == "" || v == "." || v == ".." || strings.ContainsAny(v, "/\\") {
 		http.Error(w, "version= required", http.StatusBadRequest)
 		return
 	}
@@ -812,12 +860,19 @@ func (h *hdhr) handleUpdateRollback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "restore failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	h.log.Printf("update: restored %s from backup (%s) - reboot to run it", v, strings.Join(done, ", "))
+	shown := v
+	if raw, err := os.ReadFile(filepath.Join(dir, "backup.json")); err == nil {
+		var b backupInfo
+		if json.Unmarshal(raw, &b) == nil && b.Version != "" {
+			shown = b.Version
+		}
+	}
+	h.log.Printf("update: restored %s from backup %s (%s) - reboot to run it", shown, v, strings.Join(done, ", "))
 	updates.mu.Lock()
 	updates.done, updates.ok = true, true
-	updates.message = "restored " + v
+	updates.message = "restored " + shown
 	updates.mu.Unlock()
-	writeJSON(w, map[string]any{"restored": v, "files": done,
+	writeJSON(w, map[string]any{"restored": shown, "backup": v, "files": done,
 		"note": "reboot to run the restored build"})
 }
 

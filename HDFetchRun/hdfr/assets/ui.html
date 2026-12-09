@@ -502,7 +502,7 @@ function renderBackups(){
     const when=x.at?new Date(x.at).toLocaleString():'';
     return '<div class="link"><div><div class="cname">v'+esc(x.version)+'</div><div class="csub">'+esc(when)+' · '+
       (x.files||[]).length+' files</div></div>'+
-      '<button class="ghost small" onclick="doRollback(\''+esc(x.version)+'\')">Restore</button></div>';
+      '<button class="ghost small" onclick="doRollback(\''+esc(x.id)+'\',\''+esc(x.version)+'\')">Restore</button></div>';
   }).join('');
 }
 
@@ -529,9 +529,10 @@ function doInstall(){
     .catch(e=>toast('Install refused: '+e.message));
 }
 
-function doRollback(v){
-  if(!confirm('Restore hdfr '+v+' from the backup?\n\nThe files on the box are replaced; the restored build starts on the next boot.')){ return; }
-  fetch('/api/ui/update/rollback?version='+encodeURIComponent(v),{method:'POST',headers:devHeader()})
+function doRollback(id,v){
+  v=v||id;
+  if(!confirm('Restore hdfr '+v+' from this backup?\n\nThe files on the box are replaced; the restored build starts on the next boot.')){ return; }
+  fetch('/api/ui/update/rollback?version='+encodeURIComponent(id),{method:'POST',headers:devHeader()})
     .then(async r=>{ if(!r.ok){ throw new Error((await r.text())||('HTTP '+r.status)); } return r.json(); })
     .then(j=>{ toast('Restored '+j.restored+' — reboot to run it'); refreshUpdate(); })
     .catch(e=>toast('Restore failed: '+e.message));
