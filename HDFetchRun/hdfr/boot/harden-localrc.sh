@@ -26,6 +26,13 @@ F=${1:-/home/hybroad/local.rc}
 
 [ -r "$F" ] || { echo "harden: cannot read $F" >&2; exit 1; }
 
+# Backups left by the old timestamped scheme, named from a clock stuck in 1970. Done
+# before the early exits below, so a boot that finds the file already hardened still
+# tidies them away.
+for old in "$F".bak-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*; do
+    [ -e "$old" ] && rm -f "$old"
+done
+
 n=$(grep -c 'mkfs\.ext4' "$F" 2>/dev/null || true)
 if [ "${n:-0}" -eq 0 ]; then
     echo "harden: $F has no mkfs.ext4 calls - already hardened"
@@ -41,7 +48,13 @@ for pat in 'Mount roothome failed! ext4 format' 'format /root begin' 'now format
     grep -q "$pat" "$F" || { echo "harden: $F is not the expected local.rc (missing: $pat)" >&2; exit 1; }
 done
 
-BAK="$F.bak-$(date +%Y%m%d-%H%M%S)"
+# No timestamps: this box has no RTC, so before NTP answers `date` reports 1970 and
+# every backup would be called .bak-19700101-000000. A rotating pair is enough - the
+# content is always the same pristine vendor file.
+if [ -f "$F.bak-1" ]; then
+    mv -f "$F.bak-1" "$F.bak-2" 2>/dev/null
+fi
+BAK="$F.bak-1"
 cp -p "$F" "$BAK" || { echo "harden: backup failed" >&2; exit 1; }
 TMP="$F.hdfr-new"
 
@@ -95,5 +108,5 @@ fi
 
 mv "$TMP" "$F" || { echo "harden: install failed" >&2; exit 1; }
 sync
-echo "harden: patched $F (backup: $BAK)"
+echo "harden: patched $F (original kept as $BAK)"
 echo "harden: fsck=$(grep -c '/sbin/e2fsck -p' "$F") allow_format_guard=$(grep -c 'ALLOW_FORMAT' "$F") refused=$(grep -c 'refused mkfs.ext4' "$F")"

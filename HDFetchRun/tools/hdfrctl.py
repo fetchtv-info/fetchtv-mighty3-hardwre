@@ -61,6 +61,7 @@ FILES = (
     "nxserver",
     "install.sh",
     "uninstall.sh",
+    "harden-localrc.sh",
 )
 
 

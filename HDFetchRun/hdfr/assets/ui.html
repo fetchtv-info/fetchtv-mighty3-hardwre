@@ -499,9 +499,13 @@ function renderBackups(){
   if(!b.length){ el.innerHTML=where+'<span class="sub">no backups yet — one is made automatically before each update</span>'; return; }
   el.dataset.prefix=where;
   el.innerHTML=where+b.map(x=>{
-    const when=x.at?new Date(x.at).toLocaleString():'';
-    return '<div class="link"><div><div class="cname">v'+esc(x.version)+'</div><div class="csub">'+esc(when)+' · '+
-      (x.files||[]).length+' files</div></div>'+
+    // No date: the box has no RTC and reports 1970 until NTP answers, so a time here
+    // would be confidently wrong. The sequence number identifies a backup, and the
+    // count is what the directory really holds, not just what a restore writes.
+    const seq=String(x.id).split('-').pop();
+    const n=(x.files||[]).length, total=x.on_disk||n;
+    return '<div class="link"><div><div class="cname">v'+esc(x.version)+' <span class="sub">#'+esc(seq)+'</span></div><div class="csub">'+
+      total+' files'+(total!==n?(' · restores '+n):'')+'</div></div>'+
       '<button class="ghost small" onclick="doRollback(\''+esc(x.id)+'\',\''+esc(x.version)+'\')">Restore</button></div>';
   }).join('');
 }

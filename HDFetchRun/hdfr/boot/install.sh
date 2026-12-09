@@ -144,8 +144,13 @@ fi
 # before the box is handed back. Optional: skipped if the tool was not staged, and a
 # no-op on an image that is already hardened.
 progress "stage=harden"
-if [ -x "$STAGE/harden-localrc.sh" ]; then
-    "$STAGE/harden-localrc.sh" || echo "install: local.rc hardening FAILED (see above)" >&2
+# The boot hook re-runs this every boot, so it lives in $ROOT rather than in a stage
+# directory under /tmp. Run that installed copy, so what runs here is byte-identical
+# to what runs at boot; -x is not tested because the stage copy travels as text and
+# may not be executable.
+if [ -r "$STAGE/harden-localrc.sh" ]; then
+    cp "$STAGE/harden-localrc.sh" "$ROOT/harden-localrc.sh" 2>/dev/null && chmod 755 "$ROOT/harden-localrc.sh"
+    sh "$ROOT/harden-localrc.sh" || echo "install: local.rc hardening FAILED (see above)" >&2
 fi
 
 progress "stage=dns"
