@@ -87,6 +87,7 @@ type bundleCheck struct {
 	Extra     []string      `json:"extra,omitempty"`   // members not in the manifest
 	Missing   []string      `json:"missing,omitempty"` // required files absent
 	Problem   string        `json:"problem,omitempty"` // non-empty: not installable
+	Warnings  []string      `json:"warnings,omitempty"` // installable, but worth knowing
 	Stage     string        `json:"-"`
 	At        time.Time     `json:"at"`
 }
@@ -348,6 +349,22 @@ func inspectBundle(bundlePath, stage string, runningVersion string) *bundleCheck
 
 	if c.Problem != "" {
 		_ = os.RemoveAll(stage)
+	}
+
+	// The bundle carries its own install.sh, so an older bundle behaves the way
+	// installers used to: it rewrites the boot hook (remounting /usr) and, on an
+	// older one, reboots at the end. Neither is visible in the manifest - say so
+	// before the install rather than after.
+	if script, err := os.ReadFile(filepath.Join(stage, "install.sh")); err == nil {
+		text := string(script)
+		if !strings.Contains(text, "hook_unchanged") {
+			c.Warnings = append(c.Warnings,
+				"this bundle predates the boot-hook guard: its install.sh rewrites /usr/local/bin/nxserver (the hook content is unchanged, but it remounts /usr read-write to do it)")
+		}
+		if !strings.Contains(text, "HDFI_NOREBOOT") {
+			c.Warnings = append(c.Warnings,
+				"this bundle predates HDFI_NOREBOOT: its install.sh reboots the box when it finishes")
+		}
 	}
 
 	// Advisory only: the box can install a different version in either direction.

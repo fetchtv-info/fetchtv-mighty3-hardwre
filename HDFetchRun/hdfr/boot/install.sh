@@ -33,7 +33,13 @@ mkdir -p "$ROOT/logs" "$ROOT/backup" "$ROOT/guide" || fail "cannot create $ROOT"
 if [ -r "$STAGE/ca-bundle.pem" ]; then
     mkdir -p "$ROOT/certs" && cp "$STAGE/ca-bundle.pem" "$ROOT/certs/ca-bundle.pem" || fail "copy CA bundle"
 fi
-cp "$STAGE/hdfrd"     "$ROOT/hdfrd.new"     || fail "copy hdfrd"
+# Debris from an interrupted install steals the few MB /root has: clear it first,
+# then say plainly what is missing instead of dying with "No space left".
+rm -f "$ROOT/hdfrd.new" "$ROOT/hdpump.new" "$ROOT/app.js.new" "$ROOT/index.html.new" "$ROOT/ui.css.new" 2>/dev/null
+# df's "available" column reads 0 on this partition because the free blocks are
+# inside the 5% root reserve, and root can still write them - so no df pre-check
+# here; the daemon does a real statfs preflight, and this catches the rest.
+cp "$STAGE/hdfrd"     "$ROOT/hdfrd.new"     || fail "copy hdfrd (no space on /root?)"
 cp "$STAGE/config.json" "$ROOT/config.json.default" || fail "copy config"
 cp "$STAGE/index.html" "$ROOT/index.html.new" || fail "copy index"
 cp "$STAGE/app.js"    "$ROOT/app.js.new"    || fail "copy app.js"
@@ -77,6 +83,21 @@ echo "install: config check"
 "$ROOT/hdfrd" -configure -root "$ROOT" || fail "config/hdfrd self-check failed"
 "$ROOT/hdfrd" -version
 
+# Keep a copy of the installer beside the install: a console recovery can re-run it,
+# and the update page puts one in every rollback directory.
+cp "$STAGE/install.sh" "$ROOT/install.sh" 2>/dev/null && chmod 755 "$ROOT/install.sh"
+
+# An update that does not change the hook must not touch /usr: remounting it rw and
+# replacing the launcher is the riskiest step here, and on a routine software update
+# the file is usually identical. HDFI_FORCE_HOOK=1 overrides.
+NEW_HOOK=`md5sum "$STAGE/nxserver" 2>/dev/null`
+CUR_HOOK=`md5sum "$HOOK" 2>/dev/null`
+NEW_HOOK=`echo "$NEW_HOOK" | sed -n 's/^\([0-9a-f]*\).*/\1/p'`
+CUR_HOOK=`echo "$CUR_HOOK" | sed -n 's/^\([0-9a-f]*\).*/\1/p'`
+if [ "${HDFI_FORCE_HOOK:-0}" != "1" ] && [ -n "$NEW_HOOK" ] && [ "$NEW_HOOK" = "$CUR_HOOK" ]; then
+    echo "install: boot hook unchanged - not rewriting it"
+    progress "stage=hook_unchanged"
+else
 progress "stage=hook"
 echo "install: writing boot hook (remount /usr rw)"
 mount -o remount,rw /usr || fail "remount /usr rw"
@@ -103,7 +124,8 @@ if [ ! -x "$X/nxserver.real" ]; then
     fail "nxserver.real missing - vendor launcher restored"
 fi
 mount -o remount,ro /usr
-ls -l "$X" | grep -E 'nxserver' 
+ls -l "$X" | grep -E 'nxserver'
+fi
 # Second-hand boxes often arrive with the vendor UI's mute latched on
 # (audio_mute=1 in the persistent audio state), which reads as a dead "no
 # sound". Clear it once here at install time. Deliberately NOT in the per-boot

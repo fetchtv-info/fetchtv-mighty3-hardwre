@@ -89,6 +89,16 @@
   .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,10px);background:#12181f;color:#fff;
          padding:10px 18px;border-radius:10px;font-size:14px;opacity:0;transition:.2s;pointer-events:none}
   .toast.on{opacity:1;transform:translate(-50%,0)}
+  .drop{border:2px dashed #cfd8e2;border-radius:12px;padding:22px 18px;text-align:center;background:#fbfcfd;transition:.15s}
+  .drop.over{border-color:var(--accent);background:var(--accent-soft)}
+  .drop .big{font-size:15px;font-weight:600;margin-bottom:2px}
+  .dropicon{font-size:22px;color:var(--accent);margin-bottom:4px}
+  pre.log{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55;
+    background:#12181f;color:#cfe3d8;border-radius:10px;padding:12px 14px;max-height:280px;overflow:auto;white-space:pre-wrap}
+  .filelist{display:grid;grid-template-columns:1fr auto auto;gap:4px 14px;font-size:13.5px;margin-top:10px}
+  .filelist .n{font-family:ui-monospace,Menlo,Consolas,monospace}
+  .okmark{color:var(--accent);font-weight:700}
+  .badmark{color:var(--bad);font-weight:700}
   @media (max-width:760px){ .foot{grid-template-columns:repeat(2,1fr)} .kv{grid-template-columns:130px 1fr} }
 </style>
 </head>
@@ -106,6 +116,7 @@
 <nav>
   <button class="on" data-go="status">Status</button>
   <button data-go="editor">LCN Editor</button>
+  <button data-go="software">Software</button>
 </nav>
 
 <section id="status" class="on">
@@ -163,15 +174,59 @@
   </div>
 </section>
 
+<section id="software">
+  <div class="card">
+    <h2>Installed</h2>
+    <div class="kv">
+      <div class="k">Version</div><div><b id="sw-running">-</b> <span class="sub" id="sw-running-sub"></span></div>
+      <div class="k">Serving this page</div><div class="sub">an update replaces the files; the new build starts on the next boot</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Install an update</h2>
+    <div class="drop" id="drop">
+      <input type="file" id="file" accept=".gz,.tgz,application/gzip" style="display:none">
+      <div class="dropicon">&#8593;</div>
+      <div class="big">Drop the bundle here</div>
+      <div class="sub">or <button class="ghost small" type="button" onclick="document.getElementById('file').click()">choose hdfr-bundle-*.tar.gz</button>
+      &mdash; verified against its own manifest before anything is written</div>
+    </div>
+    <div id="bundledetail"></div>
+    <div class="toolbar" id="installbar" style="display:none;margin-top:14px">
+      <button class="primary" id="installbtn" onclick="doInstall()">Install</button>
+      <span class="sub" id="installnote"></span>
+    </div>
+  </div>
+
+  <div class="card" id="progresscard" style="display:none">
+    <h2 id="progresstitle">Progress</h2>
+    <pre class="log" id="progresslog"></pre>
+    <div id="progressnote" class="note" style="margin:10px 0 0"></div>
+  </div>
+
+  <div class="card">
+    <h2>Roll back</h2>
+    <p class="note" style="margin-top:0">The build that was running before each update is kept. Restoring writes those files back; the restored build starts on the next boot.</p>
+    <div id="backups" class="sub">loading&hellip;</div>
+  </div>
+</section>
+
 <div class="toast" id="toast"></div>
 
 <script>
 const nav=[...document.querySelectorAll('nav button')];
+// Every tab goes through showTab: it moves the highlight, opens the section and
+// runs the tab's own loader. Toggling classes here instead is what left the
+// Software tab saying "loading…" forever - the section appeared but nothing ever
+// asked the daemon for its state.
 nav.forEach(b=>b.onclick=()=>{
-  nav.forEach(x=>x.classList.toggle('on',x===b));
-  document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===b.dataset.go));
+  if(location.hash!=='#'+b.dataset.go){ history.replaceState(null,'','#'+b.dataset.go); }
+  showTab(b.dataset.go);
 });
-function showTab(id){document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===id));}
+function showTab(id){document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===id));
+  const nb=document.querySelector('nav button[data-go="'+id+'"]'); if(nb){document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===nb));}
+  if(id==='software'&&typeof refreshUpdate==='function'){ refreshUpdate(); }}
 window.addEventListener('hashchange',()=>showTab(location.hash.slice(1)||'status'));
 showTab(location.hash.slice(1)||'status');
 
@@ -365,6 +420,132 @@ function toast(m){const t=document.getElementById('toast');t.textContent=m;t.cla
 
 load();
 setInterval(load, 2000);
+
+/* ---------- software updates ------------------------------------------- */
+
+let U=null, upTimer=null;
+
+function devHeader(){ return {'X-HDFR': (S&&S.device_id)||''}; }
+
+function showTabWrap(id){}
+async function refreshUpdate(){
+  try{
+    const r=await fetch('/api/ui/update',{cache:'no-store'});
+    U=await r.json();
+  }catch(e){
+    document.getElementById('backups').innerHTML='<span class="pill bad">daemon unreachable</span> <span class="sub">'+esc(e.message||'')+'</span>';
+    return;
+  }
+  renderUpdate();
+  if(U.busy){ clearTimeout(upTimer); upTimer=setTimeout(refreshUpdate,1000); }
+}
+
+function renderUpdate(){
+  document.getElementById('sw-running').textContent='v'+(U.running||'?');
+  document.getElementById('sw-running-sub').textContent=U.busy?('update running: '+esc(U.message||'')):'';
+
+  renderBackups();
+
+  const c=U.bundle;
+  const bar=document.getElementById('installbar');
+  const box=document.getElementById('bundledetail');
+  if(!c){ box.innerHTML=''; bar.style.display='none'; }
+  else{
+    const m=c.manifest||{}, bad=!!c.problem;
+    let html='<div class="card" style="margin:14px 0 0;background:#fafbfc">'+
+      '<div class="kv" style="font-size:14px">'+
+      '<div class="k">Bundle</div><div><b>'+esc(m.version||'?')+'</b> <span class="pill '+(bad?'bad':'ok')+'">'+(bad?'rejected':'verified')+'</span>'+
+        (m.version===U.running?' <span class="pill warn">same version</span>':'')+'</div>'+
+      '<div class="k">Built</div><div>'+esc(m.built_utc||'-')+'</div>'+
+      '<div class="k">Contents</div><div>'+(c.files||[]).length+' files · '+(c.total_size?(c.total_size/1048576).toFixed(2)+' MB':'-')+
+        ' · tarball '+(c.size?(c.size/1024).toFixed(0)+' KB':'-')+'</div>'+
+      '<div class="k">Firmware / kernel</div><div>'+(m.firmware?esc(m.firmware):'any')+' · '+(m.kernel?esc(m.kernel):'any')+'</div>'+
+      '<div class="k">sha256</div><div><code style="font-size:12px">'+esc(c.sha256||'')+'</code></div>'+
+      (bad?('<div class="k">Problem</div><div><span class="pill bad">refused</span> '+esc(c.problem)+'</div>'):'')+
+      ((c.warnings&&c.warnings.length)?('<div class="k">Notes</div><div>'+c.warnings.map(w=>'<div><span class="pill warn">older bundle</span> '+esc(w)+'</div>').join('')+'</div>'):'')+
+      '</div>';
+    const fl=(c.files||[]).filter(f=>f.name);
+    if(fl.length){
+      html+='<div class="filelist">';
+      fl.forEach(f=>{ html+='<div class="n">'+esc(f.name)+'</div><div class="sub">'+(f.size?f.size+' B':'')+'</div>'+
+        '<div class="'+(f.ok?'okmark':'badmark')+'">'+(f.ok?'✓':'✗ '+(f.note||''))+'</div>'; });
+      html+='</div>';
+    }
+    html+='</div>';
+    box.innerHTML=html;
+    bar.style.display=bad?'none':'flex';
+    document.getElementById('installnote').textContent=bad?'':('installs '+esc(m.version||'')+' · the running build is backed up first');
+  }
+
+  const pc=document.getElementById('progresscard'), pl=document.getElementById('progresslog');
+  const lines=U.progress||[];
+  if(U.busy||U.done||lines.length){
+    pc.style.display='block';
+    document.getElementById('progresstitle').textContent=U.busy?'Installing':'Install result';
+    pl.textContent=lines.length?lines.join('\n'):'starting…';
+    pl.scrollTop=pl.scrollHeight;
+    let note='';
+    if(U.done&&U.ok) note='<b>Completed.</b> The box is still running the previous build — reboot when convenient to start the new one.';
+    else if(U.done&&!U.ok) note='<span class="pill bad">failed</span> '+esc(U.message||'')+' — the previous build is untouched.';
+    else if(U.busy) note='working…';
+    document.getElementById('progressnote').innerHTML=note;
+  } else { pc.style.display='none'; }
+}
+
+function renderBackups(){
+  const b=(U&&U.backups)||[];
+  const el=document.getElementById('backups');
+  const where=(U&&U.backup_dir)?('<div class="sub" style="margin-bottom:6px">stored in <code>'+esc(U.backup_dir)+'</code></div>'):'';
+  if(!b.length){ el.innerHTML=where+'<span class="sub">no backups yet — one is made automatically before each update</span>'; return; }
+  el.dataset.prefix=where;
+  el.innerHTML=where+b.map(x=>{
+    const when=x.at?new Date(x.at).toLocaleString():'';
+    return '<div class="link"><div><div class="cname">v'+esc(x.version)+'</div><div class="csub">'+esc(when)+' · '+
+      (x.files||[]).length+' files</div></div>'+
+      '<button class="ghost small" onclick="doRollback(\''+esc(x.version)+'\')">Restore</button></div>';
+  }).join('');
+}
+
+function setDropFile(f){
+  if(!f){ return; }
+  if(!/\.(tar\.gz|tgz|gz)$/i.test(f.name)){ toast('That does not look like a bundle (.tar.gz)'); return; }
+  toast('Uploading '+f.name+' ('+(f.size/1024).toFixed(0)+' KB)');
+  fetch('/api/ui/update/upload',{method:'POST',headers:devHeader(),body:f})
+    .then(async r=>{
+      if(!r.ok){ throw new Error((await r.text())||('HTTP '+r.status)); }
+      const c=await r.json();
+      U.bundle=c; renderUpdate();
+      toast(c.problem?('Refused: '+c.problem):('Verified '+(c.manifest||{}).version));
+    })
+    .catch(e=>toast('Upload failed: '+e.message));
+}
+
+function doInstall(){
+  if(!U||!U.bundle||U.bundle.problem){ return; }
+  if(!confirm('Install hdfr '+(U.bundle.manifest||{}).version+'?\n\nThe current build is backed up first, and nothing restarts until you reboot.')){ return; }
+  fetch('/api/ui/update/install',{method:'POST',headers:devHeader()})
+    .then(async r=>{ if(!r.ok){ throw new Error((await r.text())||('HTTP '+r.status)); } return r.json(); })
+    .then(()=>{ toast('Installing…'); refreshUpdate(); })
+    .catch(e=>toast('Install refused: '+e.message));
+}
+
+function doRollback(v){
+  if(!confirm('Restore hdfr '+v+' from the backup?\n\nThe files on the box are replaced; the restored build starts on the next boot.')){ return; }
+  fetch('/api/ui/update/rollback?version='+encodeURIComponent(v),{method:'POST',headers:devHeader()})
+    .then(async r=>{ if(!r.ok){ throw new Error((await r.text())||('HTTP '+r.status)); } return r.json(); })
+    .then(j=>{ toast('Restored '+j.restored+' — reboot to run it'); refreshUpdate(); })
+    .catch(e=>toast('Restore failed: '+e.message));
+}
+
+(function(){
+  const drop=document.getElementById('drop');
+  const input=document.getElementById('file');
+  input.addEventListener('change',()=>setDropFile(input.files[0]));
+  ['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('over');}));
+  ['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('over');}));
+  drop.addEventListener('drop',e=>{ const f=e.dataTransfer.files&&e.dataTransfer.files[0]; setDropFile(f); });
+  drop.addEventListener('click',e=>{ if(e.target===drop){ input.click(); } });
+})();
 </script>
 </body>
 </html>

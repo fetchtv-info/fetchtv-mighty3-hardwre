@@ -582,15 +582,36 @@
   ];
   var netSel = 0;
 
+  /* Read /api/network directly instead of trusting the polled snapshot: the page
+     polls, so a value changed a moment ago can still be the old one in memory. */
+  function refreshNet(cb) {
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/network?t=" + new Date().getTime(), true);
+    x.timeout = 4000;
+    x.onload = function () {
+      try {
+        var n = JSON.parse(x.responseText);
+        if (n && typeof n === "object") { daemon.network = n; }
+      } catch (e) { log("network: unreadable reply"); }
+      cb();
+    };
+    x.onerror = x.ontimeout = function () { cb(); };
+    x.send();
+  }
+
   function openNetwork() {
     mode = "net";
     hideOsd();
-    var cur = (daemon.network && daemon.network.mode) || "dhcp";
-    netSel = (cur === "manual") ? 1 : 0;
     showModal("Network", "");
-    renderNetwork();
+    modalList.appendChild(el("div", "mnote", "reading settings\u2026"));
     menuEl.className = "";
     log("network popup");
+    refreshNet(function () {
+      if (mode !== "net") { return; }
+      var cur = (daemon.network && daemon.network.mode) || "dhcp";
+      netSel = (cur === "manual") ? 1 : 0;
+      renderNetwork();
+    });
   }
 
   /* Manual entry without a keyboard, in two levels: the field list (up/down, OK to
@@ -612,28 +633,35 @@
 
   function netJoin(arr) { return arr.join("."); }
 
+  /* What is in the config file, nothing else: not the detected address, not what
+     DHCP handed out. If the file holds no static settings yet, the current values
+     are offered as a starting point and labelled as such. */
   function openNetEditor() {
-    var n = daemon.network || {};
-    var seed = n.pending || n;
-    /* dns is an array in the live state and a bare string in a pending entry;
-       taking [0] of the string yielded its first character ("1" -> 1.0.0.0). */
-    var seedDNS = (Object.prototype.toString.call(seed.dns) === "[object Array]")
-      ? (seed.dns[0] || "") : (seed.dns || "");
-    NET_EDIT = {
-      field: 0,
-      octet: 0,
-      editing: false,
-      err: "",
-      vals: {
-        ip: netOctets(seed.ip || "192.168.1.100"),
-        mask: netOctets(seed.mask || "255.255.255.0"),
-        gateway: netOctets(seed.gateway || "192.168.1.1"),
-        dns: netOctets(seedDNS || "1.1.1.1")
-      }
-    };
     mode = "netedit";
+    NET_EDIT = null;
     showModal("Network \u00b7 manual");
-    renderNetEditor();
+    modalList.appendChild(el("div", "mnote", "reading the config file\u2026"));
+    refreshNet(function () {
+      if (mode !== "netedit") { return; }
+      var n = daemon.network || {};
+      var src = n.file || n.pending || {};
+      var seedDNS = (Object.prototype.toString.call(src.dns) === "[object Array]")
+        ? (src.dns[0] || "") : (src.dns || "");
+      NET_EDIT = {
+        field: 0,
+        octet: 0,
+        editing: false,
+        err: "",
+        fromFile: !!(n.file || n.pending),
+        vals: {
+          ip: netOctets(src.ip || n.ip || "192.168.1.100"),
+          mask: netOctets(src.mask || n.mask || "255.255.255.0"),
+          gateway: netOctets(src.gateway || "192.168.1.1"),
+          dns: netOctets(seedDNS || "1.1.1.1")
+        }
+      };
+      renderNetEditor();
+    });
   }
 
   function netHint() {
@@ -643,7 +671,10 @@
   }
 
   function renderNetEditor() {
+    if (!NET_EDIT) { return; }
     modalList.innerHTML = "";
+    modalList.appendChild(el("div", "mnote", NET_EDIT.fromFile
+      ? "from the config file" : "no static settings stored yet \u00b7 showing current values"));
     var e = NET_EDIT;
     for (var f = 0; f < NET_FIELD_ORDER.length; f++) {
       var key = NET_FIELD_ORDER[f];
@@ -741,9 +772,8 @@
         log("network: manual " + body + " saved (applies at next boot)");
         hideModal();
         mode = "menu";
-        buildMenu();
+        refreshNet(function () { buildMenu(); });
         toast("Saved \u00b7 applies at next reboot");
-        fetchState();
       } else {
         NET_EDIT.err = String(x.responseText || "save failed").slice(0, 90);
         renderNetEditor();
@@ -1425,6 +1455,7 @@
 
     if (mode === "netedit") {
       var E = NET_EDIT;
+      if (!E) { return; }   /* still reading the file */
       if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) {
         if (E.editing) { E.editing = false; renderNetEditor(); return; }
         hideModal(); mode = "net"; showModal("Network", ""); renderNetwork(); return;
