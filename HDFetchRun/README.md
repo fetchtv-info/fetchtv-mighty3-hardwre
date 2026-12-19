@@ -1,20 +1,58 @@
-# HDFR — a network tuner for the FetchTV M616T
+# HDFR — a (nearly) complete DVR and IP network tuner for the FetchTV M616T
 
-HDFR turns a **FetchTV M616T** set-top box into a network TV tuner that Jellyfin, VLC, Plex (untested) and other
-streaming video players can use for live TV.
+HDFR replaces the stock PVR software on a **FetchTV M616T** set-top box 
+and allows you to continue watching and recording FTA TV, as well as stream
+and share the tuners with network players such as Jellyfin, Kodi, VLC and Plex.
 
-The box has four tuners, one dedicated to Live TV and three for network play. Tuners tune to Multiplexes and
-several streams on the same multiplex consumes only the single tuner. Tested with 10 concurrent streams so far.
+The set top box has four tuners, one dedicated to Live TV and three for network play. HDFR
+has been created with the idea of efficiently using the tuners as much as possible. One tuner
+can be shared by several tasks, if they happen to all use the same "multiplex" (family of channels).
+
+No reliance on external servers - the box can be used entirely from the original remote control and the
+TV it is plugged into.
+
+Advanced users can stream video to their preferred media system or player. No need to pick one feature or the other - why can't we have both?.
+No need to set up external servers. But if you do, that's supported as well. Don't let me tell you what to do :D
+
+I've run nine VLC streams, simultaneously, while viewing an additional stream in Jellyfin, all while the unit was playing Live TV.
 
 | 9 VLC Streams, 3 Muxes, 3 Tuners | Web Status UI | Jellyfin LiveTV |
 |---|---|---
 | <img src="images/videowall.gif" width="260"> | <img src="images/hdfrui.gif" width="260"> | <img src="images/jellyfin.gif" width="260"> |
 
+
+| Media player | Notes |
+|---|---|
+| Jellyfin | Tested, works great. Plays LiveTV with no transcoding. Recommend transcoding for recorded shows (script provided) |
+| VLC | Tested, works great. Give VLC the playlist (hosted on the box), and it'll show all the channels you've enabled. VLC plays with no transcoding. |
+| Plex | Tested, works. Plex does not natively play TS video streams so it will transcode everything, leading to a stutter for a few seconds at the start of playback. |
+| Kodi | Untested. TBC. |
+| TVHeadEnd | Tested, works. Add it as an IPTV manually, it will not auto detect. |
+
+
+
 Written in Go (daemon) and C (tuner sidecar). MIT licensed.
 
+## Fresh Install?
+Download the latest [Release Bundle](https://github.com/fetchtv-info/fetchtv-mighty3-hardwre/releases), then use the [Windows Installer](https://github.com/fetchtv-info/HDFetchRun).
+
+or if you prefer a 'hands on' approach, follow the [Build instructions](/HDFetchRun/BUILDING.md).
+
+Updates can be applied using the web interface. The installer is only needed for the initial install.
+
+## Build Requirements
+
+* A FetchTV M616T (the same hardware family as the included tuner sidecar; firmware 4.1.20-1.9 was
+  used for development).
+* A Linux build machine — Debian/Ubuntu, a VM, or WSL2 on Windows — with an ARM hard-float cross
+  compiler and Go 1.21 or newer.
+* **Six libraries copied off your own device**.
+  
+  The libraries are proprietary and are not distributed here; `vendor/README.md` says exactly which
+  files and where to find them. 
 
 
-## What it does
+## Why HDFetchRun?
 
 * **Shares a tuner by frequency.** Every service on one multiplex is served from **one tuning of that
   multiplex**, so watching three ABC channels costs one tuner, not three. Three viewers, three
@@ -28,50 +66,32 @@ Written in Go (daemon) and C (tuner sidecar). MIT licensed.
   tuner happened to be, which removes the "video starts with a wall of decode errors" behaviour.
 
 * **Guide data.** Serves XMLTV with channel numbers that match the lineup, per city, and can host
-  the channel logos the media server displays. (Data source: xmltv.net)
+  the channel logos the media server displays. (Data source: xmltv.net) Or, if you prefer, it will
+  build the guide using ONLY the broadcast information.
 
-* **Works without the vendor UI.** A single web page on the box replaces the retail surface.
+* **Works without the vendor UI.** A single web page on the box replaces the retail surface. Uses no
+  FetchTV infrastructure or services.
 
-Best use for this project: 
-* You have or will set up a Jellyfin server for all your media, and you use a Smart TV, Android device, etc. to view it. HDFR becomes the LiveTV (and, optionally TV Guide) source for Jellyfin.
-* You want to run VLC and capture TV streams directly on your computer for later use
+* **Works even if your device has been "Bricked"**. Hardware with four tuners is worth keeping out of the dump. It's
+  still got life in there.
 
-Functional but not primary use case (yet?):
-* Using the Fetch box to watch Live TV. Live TV still works directly from the box, however
-native recording, time-shift, third-party app support etc has not been implemented. 
-  
-## Requirements
 
-* A FetchTV M616T (the same hardware family as the included tuner sidecar; firmware 4.1.20-1.9 was
-  used for development).
-* A Linux build machine — Debian/Ubuntu, a VM, or WSL2 on Windows — with an ARM hard-float cross
-  compiler and Go 1.21 or newer.
-* **Six libraries copied off your own device.** They are proprietary and are not distributed here;
-  `vendor/README.md` says exactly which files and where to find them.
-
-## Fresh Install?
-Download the latest [Release Bundle](https://github.com/fetchtv-info/fetchtv-mighty3-hardwre/releases), then use the [Windows Installer](https://github.com/fetchtv-info/HDFetchRun).
-
-or if you prefer a 'hands on' approach, follow the [Build instructions](/HDFetchRun/BUILDING.md).
-
-Updates can be applied using the web interface. The installer is only needed for the initial install.
-
-## How it fits together
+## How it fits together, technically
 
 ```
-Jellyfin / VLC / Plex
-        |  HDHomeRun HTTP (discover, lineup, /auto/v<channel>)
+Jellyfin / VLC / Plex etc
+        |  IP HTTP API calls (discover, lineup, /auto/v<channel>) 
         v
-    hdfrd  (Go, static)  ---------  on-box web page, guide, PVR list
+    hdfrd  (Go, static)  <-- on-box web page, guide, PVR local interface
         |  loopback HTTP, one stream per viewer
         v
-    hdpump (C sidecar)   ---------  talks to the vendor tuner stack
+    hdpump (C sidecar)   ---------  talks to the vendor tuner stack (Hybroad)
         |  DVB-T transport stream
         v
-   the box's tuner hardware
+   the box's tuner hardware (Broadcom)
 ```
 
-`hdfrd` owns the protocol and the bookkeeping; `hdpump` owns the tuner. They are separate processes
+`hdfrd` controls the live tuner, the protocol and the bookkeeping; `hdpump` owns tuners 2,3,4. They are separate processes
 because the tuner libraries need the device's 2013-era glibc, while the daemon is a static binary
 with no dependencies at all. See [`docs/DESIGN.md`](docs/DESIGN.md).
 
@@ -79,7 +99,7 @@ with no dependencies at all. See [`docs/DESIGN.md`](docs/DESIGN.md).
 
 | Path | What it is |
 |---|---|
-| `hdfr/` | The daemon: HDHomeRun protocol, lineup, guide, PVR, on-box page |
+| `hdfr/` | The daemon: minimal HDHomeRun protocol, lineup, guide, PVR |
 | `recpump/` | The tuner sidecar: tunes the frontend, pumps TS, shares a tuner per frequency |
 | `vendor/` | Empty until you put the device's libraries here (never committed) |
 | `tools/` | ARM binary verifier and linker script |
@@ -143,8 +163,8 @@ This project has been created using AI.
 
 ## Credits
 
-The Recpump work is based on but is not a fork of the [PhoenixDVR](https://github.com/smd81734/PhoenixDVR) project. If you are looking for an easier install, and
-want a closer functional match to the old Fetch experience but without any of the Fetch code then take a look.
+The Recpump work is based on but is not a fork of the [PhoenixDVR](https://github.com/smd81734/PhoenixDVR) project. It's a great project and
+very popular, check it out if this doesn't suit your needs.
 
 ## Licence
 
