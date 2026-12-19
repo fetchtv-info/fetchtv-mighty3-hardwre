@@ -85,7 +85,7 @@ the screen:
 - The selected channel row is highlighted green; the selected programme has a bright
   green outline.
 
-![The on-box TV guide grid](images/mockupsoverview/03-tv-guide.png)
+![The on-box TV guide grid](images/mockups/03-tv-guide.png)
 
 *Illustrative mock-up: the guide grid, with the current channel and a SpongeBob episode
 selected.*
