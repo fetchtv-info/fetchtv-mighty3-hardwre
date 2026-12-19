@@ -27,6 +27,7 @@ I've run nine VLC streams, simultaneously, while viewing an additional stream in
 
 | Media player | Notes |
 |---|---|
+| The box itself | Tested, works great. No Youtube, Netflix etc. Today. No promises. |
 | Jellyfin | Tested, works great. Plays LiveTV with no transcoding. Recommend transcoding for recorded shows (script provided) |
 | VLC | Tested, works great. Give VLC the playlist (hosted on the box), and it'll show all the channels you've enabled. VLC plays with no transcoding. |
 | Plex | Tested, works. Plex does not natively play TS video streams so it will transcode everything, leading to a stutter for a few seconds at the start of playback. |
