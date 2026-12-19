@@ -1,5 +1,13 @@
+# HDFetchRun
+
+I made a PVR. I didn't mean to. I got carried away a bit. Check it out. It runs on your old FetchTV Mighty M616T
+without using any FetchTV resources.
+
+[Here](HDFetchRun) it is.
+
 # Fetch TV Mighty 3 (Hybroad M616T) — hardware notes
 
+This is what started it all.
 Notes from reverse-engineering a retail **Fetch TV Mighty** set-top box, built by
 **Hybroad** and labelled **M616T**. The box is a Broadcom BCM7252S (armv7l)
 running Linux 4.1.20 with a Chromium-based UI on Broadcom Nexus middleware.
