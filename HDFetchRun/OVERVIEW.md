@@ -39,7 +39,7 @@ bottom of the screen. It shows three channels side by side:
   current programme.
 - A small clock in the top-right corner shows the current time.
 
-![The three-box channel picker over live TV](HDFetchRun/images/mockups/01-channel-picker.png)
+![The three-box channel picker over live TV](images/mockups/01-channel-picker.png)
 
 *Illustrative mock-up: the three-box channel picker.*
 
@@ -64,7 +64,7 @@ like a recording:
 - The buffer length is chosen in **Menu → Setup → Live buffer**: 30, 60, 90 or 120
   minutes. The default is 30 minutes.
 
-![Paused live TV banner](HDFetchRun/images/mockups/02-live-timeshift.png)
+![Paused live TV banner](images/mockups/02-live-timeshift.png)
 
 *Illustrative mock-up: paused live TV, 42 seconds behind live.*
 
@@ -85,7 +85,7 @@ the screen:
 - The selected channel row is highlighted green; the selected programme has a bright
   green outline.
 
-![The on-box TV guide grid](HDFetchRun/images/mockupsoverview/03-tv-guide.png)
+![The on-box TV guide grid](images/mockupsoverview/03-tv-guide.png)
 
 *Illustrative mock-up: the guide grid, with the current channel and a SpongeBob episode
 selected.*
@@ -105,7 +105,7 @@ the description, and three actions:
 - **Record** — schedules a one-off recording of that airing.
 - **Record Series** — sets up a series link for that show on that channel.
 
-![Programme detail popup with Record and Record Series](HDFetchRun/images/mockups/04-guide-popup.png)
+![Programme detail popup with Record and Record Series](images/mockups/04-guide-popup.png)
 
 *Illustrative mock-up: programme details with Record Series selected and a confirmation
 note underneath.*
@@ -174,7 +174,7 @@ duration and size on the right. **Grid** view shows the same records as 4×2 cov
 Artwork comes from an online TV show database when an exact show match exists, falling
 back to the channel logo or the show's initials. The selected item is highlighted green.
 
-![Recordings page in grid view](HDFetchRun/images/mockups/05-recordings.png)
+![Recordings page in grid view](images/mockups/05-recordings.png)
 
 *Illustrative mock-up: the Recordings grid, with watched ticks and the Scheduler button
 on the options line.*
@@ -209,7 +209,7 @@ Playback uses the same simple controls as live time shifting:
 - **STOP**, **BACK** or **EXIT** stops playback and returns you to live TV; **MENU**
   stops playback and opens the menu. Reaching the end does the same automatically.
 
-![Paused recording playback banner](HDFetchRun/images/mockups/06-playback.png)
+![Paused recording playback banner](images/mockups/06-playback.png)
 
 *Illustrative mock-up: a paused recording, showing position and approximate finish time.*
 
@@ -236,7 +236,7 @@ lined up to record:
 - Series links with nothing left to record — shown as **UNSCHEDULED** (no upcoming
   episodes in the guide).
 
-![Scheduler list](HDFetchRun/images/mockups/07-scheduler.png)
+![Scheduler list](images/mockups/07-scheduler.png)
 
 *Illustrative mock-up: the Scheduler listing upcoming series episodes and a dormant
 series link under Unscheduled.*
@@ -298,7 +298,7 @@ percentage and a quality reading (`q`). The multiplex currently being watched is
 outlined in white and uses the live tuner's own reading rather than waiting for the
 next sweep.
 
-![Signal tab with strength bars and coverage summary](HDFetchRun/images/mockups/08-signal.png)
+![Signal tab with strength bars and coverage summary](images/mockups/08-signal.png)
 
 *Illustrative mock-up: the Signal tab, with per-multiplex strength bars, the tuned
 multiplex highlighted, and a coverage summary.*
