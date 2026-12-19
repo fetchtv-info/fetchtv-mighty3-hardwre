@@ -41,7 +41,7 @@ bottom of the screen. It shows three channels side by side:
 
 ![The three-box channel picker over live TV](images/mockups/01-channel-picker.png)
 
-*Illustrative mock-up: the three-box channel picker.*
+*Illustrative mock-up: the three-box channel picker.* [Real capture](images/live_tv_popup.jpg)
 
 Browse with **LEFT** / **RIGHT** without disturbing what is playing. **OK** tunes the
 selected channel and closes the picker; **BACK** closes it without changing channel.
@@ -66,7 +66,7 @@ like a recording:
 
 ![Paused live TV banner](images/mockups/02-live-timeshift.png)
 
-*Illustrative mock-up: paused live TV, 42 seconds behind live.*
+*Illustrative mock-up: paused live TV, 42 seconds behind live.* [Real capture](images/live_tv_pause.jpg)
 
 Changing channel clears the buffer and starts a fresh one on the new channel.
 
@@ -88,7 +88,7 @@ the screen:
 ![The on-box TV guide grid](images/mockups/03-tv-guide.png)
 
 *Illustrative mock-up: the guide grid, with the current channel and a SpongeBob episode
-selected.*
+selected.* [Real capture](images/guide.jpg)
 
 **LEFT** / **RIGHT** step from programme to programme on the selected channel (the
 three-hour window scrolls along with you, half an hour at a time, so you can walk right
@@ -177,7 +177,7 @@ back to the channel logo or the show's initials. The selected item is highlighte
 ![Recordings page in grid view](images/mockups/05-recordings.png)
 
 *Illustrative mock-up: the Recordings grid, with watched ticks and the Scheduler button
-on the options line.*
+on the options line.* [Real capture](images/recordings.jpg)
 
 **Group = Show** collects episodes under one show (for example all recorded episodes of
 *Bluey*) and shows the latest date and whether you have watched them all. Opening a
@@ -239,7 +239,7 @@ lined up to record:
 ![Scheduler list](images/mockups/07-scheduler.png)
 
 *Illustrative mock-up: the Scheduler listing upcoming series episodes and a dormant
-series link under Unscheduled.*
+series link under Unscheduled.* [Real capture](images/scheduler.jpg)
 
 Its options line mirrors the Recordings page:
 
@@ -301,7 +301,7 @@ next sweep.
 ![Signal tab with strength bars and coverage summary](images/mockups/08-signal.png)
 
 *Illustrative mock-up: the Signal tab, with per-multiplex strength bars, the tuned
-multiplex highlighted, and a coverage summary.*
+multiplex highlighted, and a coverage summary.* [Real capture](images/signal_strength.jpg)
 
 Below the bars you get a quick summary: how many multiplexes have readings, the weakest
 one, when the last sweep ran and how often the background sampler runs. **Sample now**
