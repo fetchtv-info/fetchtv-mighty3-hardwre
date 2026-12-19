@@ -16,6 +16,10 @@ No need to set up external servers. But if you do, that's supported as well. Don
 
 I've run nine VLC streams, simultaneously, while viewing an additional stream in Jellyfin, all while the unit was playing Live TV.
 
+[Read the Live TV Overview](OVERVIEW.md)
+
+[Read the Jellyfin Integration](JELLYFIN.md)
+
 | 9 VLC Streams, 3 Muxes, 3 Tuners | Web Status UI | Jellyfin LiveTV |
 |---|---|---
 | <img src="images/videowall.gif" width="260"> | <img src="images/hdfrui.gif" width="260"> | <img src="images/jellyfin.gif" width="260"> |
