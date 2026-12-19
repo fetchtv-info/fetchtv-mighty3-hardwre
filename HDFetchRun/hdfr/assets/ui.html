@@ -420,10 +420,30 @@ function renderStatus(){
   let html='';
   const total=3;
   rows.forEach(r=>{
-    const m=/tuner(\d+): ([\d.]+) MHz, lcn (\d+) (.*) \((\d+) viewer/.exec(r);
-    html+='<div class="slot"><div class="top"><span>tuner '+(m?m[1]:'?')+'</span><span>'+(m?m[2]:'?')+' MHz</span></div>'+
-          '<div class="num">'+(m?m[5]:'?')+'<span>viewer'+(m&&m[5]!=='1'?'s':'')+'</span></div>'+
-          '<div class="csub">lcn '+(m?m[3]:'?')+' · '+esc(m?m[4]:'')+'</div></div>';
+    r=String(r);
+    let m=/tuner(\d+): ([\d.]+) MHz, (.*) \((\d+) viewer/.exec(r);
+    if(m){
+      html+='<div class="slot"><div class="top"><span>tuner '+m[1]+'</span><span>'+m[2]+' MHz</span></div>'+
+            '<div class="num">'+m[4]+'<span>viewer'+(m[4]!=='1'?'s':'')+'</span></div>'+
+            '<div class="csub">'+esc(m[3])+'</div></div>';
+      return;
+    }
+    m=/tuner(\d+): ([\d.]+) MHz, warm \(idle (\d+)s\)/.exec(r);
+    if(m){
+      html+='<div class="slot idle"><div class="top"><span>tuner '+m[1]+'</span><span>'+m[2]+' MHz</span></div>'+
+            '<div class="num">0<span>viewers</span></div>'+
+            '<div class="csub">warm, idle '+m[3]+'s</div></div>';
+      return;
+    }
+    m=/tuner(\d+): lcn (\d+) \((.*)\)/.exec(r);   // recorder engine
+    if(m){
+      html+='<div class="slot"><div class="top"><span>tuner '+m[1]+'</span><span>&nbsp;</span></div>'+
+            '<div class="num">1<span>viewer</span></div>'+
+            '<div class="csub">lcn '+esc(m[2])+' · '+esc(m[3])+'</div></div>';
+      return;
+    }
+    html+='<div class="slot"><div class="top"><span>tuner ?</span><span>&nbsp;</span></div>'+
+          '<div class="num">?</div><div class="csub">'+esc(r)+'</div></div>';
   });
   for(let i=rows.length;i<total;i++){
     html+='<div class="slot idle"><div class="top"><span>tuner '+(i+2)+'</span><span>idle</span></div>'+

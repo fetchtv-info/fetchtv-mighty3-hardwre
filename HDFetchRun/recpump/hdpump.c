@@ -532,6 +532,10 @@ struct sub {
     pthread_t th;
     struct session *sess;
     unsigned char cc;           /* PAT continuity counter for rewrites */
+    int warm;                   /* attached to a session nobody else was using */
+    long long first_ms;         /* ms from attach to first decodable video packet */
+    int first_gated;            /* 1 = released on a keyframe, 0 = gate timer */
+    int first_logged;
 };
 
 struct session {
@@ -552,7 +556,20 @@ struct session {
      * HTTP handler would block every status poll behind the demodulator. */
     void *module;
     int sig_lock, sig_quality, sig_strength;
+    /* Warm hold bookkeeping. idle_since is when the last subscriber left (0
+     * while anyone is attached); warm_gen is bumped by every attach and by
+     * out-of-band closes, so a timer armed for an older idle period knows it
+     * no longer owns the session and must not retire it. */
+    long long idle_since;
+    int warm_gen;
 };
+
+/* Warm hold: keep a multiplex tuned for this long after its last subscriber
+ * leaves, so a reconnect (a media server re-opening the URL, a scanner retrying,
+ * a viewer zapping back) attaches to the live session instead of paying tune +
+ * lock + the PAT/PMT walk again. Costs one tuner per warmed multiplex, exactly
+ * like a warm recorder. 0 disables it and restores the old behaviour. */
+static int warm_secs = 0;
 
 static struct session *sessions[MAX_SESSIONS];
 static pthread_mutex_t reg_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -776,6 +793,15 @@ static int sub_accept(struct sub *s, unsigned char *q) {
             }
             if (!rai && now - s->attached_ms < 2500) return 0;
             s->wait_key = 0;
+            /* The gate release is the first video packet this viewer can
+             * decode, so it is the honest "picture starts here" timestamp:
+             * measuring it in the client cannot separate a slow tune from the
+             * player's own buffering, and attributing a stall needs both.
+             * Only recorded here: this runs under the session lock, and a
+             * fprintf to flash under that lock would stall the pump. The
+             * subscriber thread writes the line out. */
+            s->first_ms = now - s->attached_ms;
+            s->first_gated = rai ? 1 : 0;
         }
         return 1;
     }
@@ -1172,6 +1198,11 @@ static void *sub_thread(void *arg) {
     unsigned char out[65536];
     int idle = 0;
     while (sb->live && !s->stop) {
+        if (sb->first_ms && !sb->first_logged) {
+            sb->first_logged = 1;
+            fprintf(stderr, "SUB_FIRSTVIDEO freq=%u sid=%u ms=%lld warm=%d gated=%d\n",
+                    s->freq, sb->sid, sb->first_ms, sb->warm, sb->first_gated);
+        }
         pthread_mutex_lock(&s->mu);
         size_t n = sb->len;
         if (n > sizeof out) n = sizeof out - (sizeof out % 188);
@@ -1211,18 +1242,112 @@ static void *sub_thread(void *arg) {
 }
 
 static struct sub *attach_sub(struct session *s, int fd, unsigned sid) {
-    if (s->nsubs >= MAX_SUBS) return NULL;
+    pthread_mutex_lock(&s->mu);
+    if (s->nsubs >= MAX_SUBS) { pthread_mutex_unlock(&s->mu); return NULL; }
     struct sub *sb = calloc(1, sizeof *sb);
-    if (!sb) return NULL;
+    if (!sb) { pthread_mutex_unlock(&s->mu); return NULL; }
     sb->ring = malloc(RING_BYTES);
-    if (!sb->ring) { free(sb); return NULL; }
+    if (!sb->ring) { free(sb); pthread_mutex_unlock(&s->mu); return NULL; }
     sb->fd = fd; sb->sid = sid; sb->live = 1; sb->sess = s;
     sb->wait_key = sid != 0;
     sb->attached_ms = now_ms();
+    /* Taking the session while nobody else holds it is the warm hold being
+     * used, or the single subscriber of a fresh tune. Either way the pending
+     * timer must lose its claim: bumping the generation is what cancels it. */
+    sb->warm = s->idle_since != 0;
+    s->warm_gen++;
+    s->idle_since = 0;
     s->subs[s->nsubs++] = sb;
     s->refs++;
+    int subs = s->nsubs, refs = s->refs;
     pthread_create(&sb->th, NULL, sub_thread, sb);
+    pthread_mutex_unlock(&s->mu);
+    fprintf(stderr, "SUB_ATTACH freq=%u sid=%u warm=%d subs=%d refs=%d\n",
+            s->freq, sid, sb->warm, subs, refs);
     return sb;
+}
+
+/* ---- warm hold: retire, expire, evict ------------------------------------ */
+
+/* Stop, join and free a session that is already out of the registry with no
+ * subscribers. Exactly one caller may retire a given session, and taking it out
+ * of the registry (under reg_mu) is what makes that unambiguous. */
+static void session_retire(struct session *s) {
+    pthread_join(s->th, NULL);
+    pthread_mutex_destroy(&s->mu);
+    free(s);
+}
+
+static void *retire_tramp(void *p) { session_retire(p); return NULL; }
+
+/* Close a session that no longer has subscribers: out of the registry, pump
+ * stopped, struct reaped by a detached thread so the caller is never blocked
+ * joining a pump thread. Caller holds reg_mu. Returns 1 if it closed it; 0 if
+ * the session is already gone or someone attached in the meantime. */
+static int session_close_locked(struct session *s, const char *why, long long idle_ms) {
+    int slot = -1;
+    pthread_mutex_lock(&s->mu);
+    for (int i = 0; i < MAX_SESSIONS; i++) if (sessions[i] == s) { slot = i; break; }
+    if (slot < 0 || s->refs > 0) { pthread_mutex_unlock(&s->mu); return 0; }
+    sessions[slot] = NULL;
+    s->stop = 1;
+    s->warm_gen++;                  /* any pending warm timer loses its claim */
+    unsigned freq = s->freq;
+    pthread_mutex_unlock(&s->mu);
+    if (why) fprintf(stderr, "SESSION_CLOSED freq=%u reason=%s idle_ms=%lld\n", freq, why, idle_ms);
+    else     fprintf(stderr, "SESSION_CLOSED freq=%u\n", freq);
+    pthread_t th;
+    if (!pthread_create(&th, NULL, retire_tramp, s)) pthread_detach(th);
+    return 1;
+}
+
+struct warm_arg {
+    struct session *s;
+    int gen;
+    long long deadline;
+};
+
+static void *warm_thread(void *arg);
+
+/* Hold a multiplex that just lost its last viewer for warm_secs, then release
+ * it. Anything that takes the session back (a new subscriber bumps warm_gen)
+ * or closes it by another path cancels this timer. */
+static void warm_arm(struct session *s, int gen) {
+    struct warm_arg *wa = malloc(sizeof *wa);
+    if (!wa) return;
+    wa->s = s;
+    wa->gen = gen;
+    wa->deadline = now_ms() + (long long)warm_secs * 1000;
+    pthread_t th;
+    if (pthread_create(&th, NULL, warm_thread, wa)) free(wa);
+    else pthread_detach(th);
+}
+
+static void *warm_thread(void *arg) {
+    struct warm_arg *wa = arg;
+    struct session *s = wa->s;
+    int gen = wa->gen;
+    long long deadline = wa->deadline;
+    free(wa);
+    for (;;) {
+        long long left = deadline - now_ms();
+        if (left <= 0) break;
+        if (left > 250) left = 250;     /* sliced, so take-back is noticed early */
+        usleep((useconds_t)left * 1000);
+        pthread_mutex_lock(&s->mu);
+        int keep = s->warm_gen == gen && s->refs == 0;
+        int dead = s->stop;
+        pthread_mutex_unlock(&s->mu);
+        if (!keep) return NULL;         /* a viewer took it, or another path closed it */
+        if (dead) break;                /* the pump failed while warm: free the slot */
+    }
+    pthread_mutex_lock(&reg_mu);
+    pthread_mutex_lock(&s->mu);
+    long long idle = s->idle_since ? now_ms() - s->idle_since : 0;
+    pthread_mutex_unlock(&s->mu);
+    session_close_locked(s, "warm-expired", idle);
+    pthread_mutex_unlock(&reg_mu);
+    return NULL;
 }
 
 static void send_status(int fd) {
@@ -1234,9 +1359,12 @@ static void send_status(int fd) {
         if (!s) continue;
         at += snprintf(b + at, sizeof b - at,
                        "%s{\"freq\":%u,\"bw\":%u,\"tuner\":%d,\"refs\":%d,"
+                       "\"warm\":%d,\"idle_ms\":%lld,"
                        "\"state\":\"%s\",\"lock\":%d,\"quality\":%d,\"strength\":%d,"
                        "\"pid_limit\":%d,\"subs\":[",
                        at > 18 ? "," : "", s->freq, s->bw, s->index, s->refs,
+                       s->state == 2 && s->refs == 0 ? 1 : 0,
+                       s->idle_since ? now_ms() - s->idle_since : 0LL,
                        s->state == 2 ? "live" : s->state == 3 ? "failed" : "tuning",
                        s->sig_lock, s->sig_quality, s->sig_strength,
                        s->pid_limit);
@@ -1417,6 +1545,27 @@ static void http_client(int fd) {
             pthread_mutex_unlock(&reg_mu);
             break;
         }
+        /* Every slot is taken. A warm session is holding a tuner for nobody, so
+         * it gives way to a live request instead of the request being refused;
+         * the longest-idle warm session goes first. A session with a viewer is
+         * never a candidate. */
+        struct session *victim = NULL;
+        long long vidle = 0;
+        for (int i = 0; i < MAX_SESSIONS; i++) {
+            struct session *c = sessions[i];
+            if (!c) continue;
+            pthread_mutex_lock(&c->mu);
+            int can = c->refs == 0 && !c->stop && c->idle_since != 0;
+            long long idle = c->idle_since;
+            pthread_mutex_unlock(&c->mu);
+            if (can && (!victim || idle < vidle)) { victim = c; vidle = idle; }
+        }
+        if (victim) {
+            session_close_locked(victim, "evicted", now_ms() - vidle);
+            pthread_mutex_unlock(&reg_mu);
+            usleep(20000);
+            continue;
+        }
         pthread_mutex_unlock(&reg_mu);
         usleep(50000);
     }
@@ -1436,35 +1585,47 @@ static void http_client(int fd) {
     }
     s->refs--;
     int last = (s->refs <= 0);
-    if (last) s->stop = 1;
+    /* Warm hold owns the stop decision now: a session that just lost its last
+     * viewer stays tuned, so setting stop here would kill the thing we are
+     * trying to keep. */
+    if (last && warm_secs <= 0) s->stop = 1;
     pthread_mutex_unlock(&s->mu);
     close(fd);
     free(sb->ring); free(sb);
 
-    /* Releasing the last viewer releases the tuner: stop the pump, drop it from
-     * the registry, and free the slot so another frequency can tune. Without
-     * this the four slots fill with dead sessions and later tunes get 503. */
+    /* Releasing the last viewer normally releases the tuner: stop the pump,
+     * drop the session from the registry and free the slot so another
+     * frequency can tune. Without this the slots fill with dead sessions and
+     * later tunes get 503. With a warm hold the tuner is kept instead, and the
+     * session is closed later by its timer (or evicted by a request that needs
+     * the slot). */
     if (last) {
+        if (warm_secs > 0) {
+            pthread_mutex_lock(&reg_mu);
+            pthread_mutex_lock(&s->mu);
+            int warmable = s->refs == 0 && s->state == 2 && !s->stop;
+            if (warmable) {
+                s->idle_since = now_ms();
+                int gen = ++s->warm_gen;
+                unsigned freq = s->freq;
+                pthread_mutex_unlock(&s->mu);
+                pthread_mutex_unlock(&reg_mu);
+                fprintf(stderr, "SESSION_WARM freq=%u warm_s=%d\n", freq, warm_secs);
+                warm_arm(s, gen);
+                return;
+            }
+            pthread_mutex_unlock(&s->mu);
+            pthread_mutex_unlock(&reg_mu);
+        }
         /* Take the session out of the registry before it stops: a request that
          * arrives in this window must not attach to a session whose pump is
          * already shutting down, which used to hand that client an immediate EOF
-         * ("0 bytes in 2ms") while another request freed the same struct. */
+         * ("0 bytes in 2ms") while another request freed the same struct.
+         * session_close_locked re-checks the refcount, so a viewer that arrived
+         * between the decrement and here keeps the session alive. */
         pthread_mutex_lock(&reg_mu);
-        pthread_mutex_lock(&s->mu);
-        if (s->refs > 0) {
-            /* Someone attached between the decrement and here: keep it alive. */
-            s->stop = 0;
-            pthread_mutex_unlock(&s->mu);
-            pthread_mutex_unlock(&reg_mu);
-            return;
-        }
-        for (int i = 0; i < MAX_SESSIONS; i++) if (sessions[i] == s) sessions[i] = NULL;
-        pthread_mutex_unlock(&s->mu);
+        session_close_locked(s, NULL, 0);
         pthread_mutex_unlock(&reg_mu);
-        pthread_join(s->th, NULL);
-        pthread_mutex_destroy(&s->mu);
-        fprintf(stderr, "SESSION_CLOSED freq=%u\n", s->freq);
-        free(s);
     }
 }
 
@@ -1483,7 +1644,7 @@ static int serve(unsigned port) {
     a.sin_port = htons((unsigned short)port);
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (bind(l, (void *)&a, sizeof a) || listen(l, 16)) { perror("bind"); return 1; }
-    fprintf(stderr, "HDPUMP_READY http=127.0.0.1:%u\n", port);
+    fprintf(stderr, "HDPUMP_READY http=127.0.0.1:%u warm_s=%d\n", port, warm_secs);
     for (;;) {
         int fd = accept(l, NULL, NULL);
         if (fd < 0) continue;
@@ -1509,7 +1670,7 @@ int main(int argc, char **argv) {
                         "|--tuner-probe [freq_khz [bw_mhz [index]]]"
                         "|--capture freq_khz bw_mhz seconds outfile [index]"
                         "|--signal freq_khz bw_mhz index seconds shape"
-                        "|--serve [port]]\n");
+                        "|--serve [port] [--warm secs]\n");
         return 64;
     }
 
@@ -1542,6 +1703,14 @@ int main(int argc, char **argv) {
 
     if (!strcmp(mode, "--serve")) {
         unsigned port = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 9990;
+        /* --warm <secs>: hold a multiplex for this long after its last viewer.
+         * Anything after the port is scanned, so the flag order does not
+         * matter and a missing flag means off. */
+        for (int i = 2; i + 1 < argc; i++) {
+            if (strcmp(argv[i], "--warm")) continue;
+            long w = strtol(argv[i + 1], NULL, 10);
+            if (w > 0) warm_secs = (int)(w > 3600 ? 3600 : w);
+        }
         if (resolve_vendor()) { fprintf(stderr, "vendor symbols missing\n"); return 21; }
         /* The NxClient must be joined before the frontend/i2c ABI checks run,
          * otherwise nexus_i2c_abiverify_client aborts inside DTV_frontend_init. */

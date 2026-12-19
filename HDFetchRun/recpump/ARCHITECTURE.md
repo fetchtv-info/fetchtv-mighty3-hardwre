@@ -26,9 +26,10 @@ session  = (frequency_khz, bandwidth_mhz)          one tuner, one pump
 * **Filtering is per subscriber, not per session.** A viewer of 7TWO and a viewer of
   7mate on 177.5 MHz share one pump; each sub sees only its own PMT/ES PIDs and its own
   rewritten PAT.
-* **Session lifetime is refcounted.** First subscriber tunes; last one releases. A
-  quarantined session (tune failure, pump error) refuses new subscribers and is torn down
-  when its refcount reaches zero.
+* **Session lifetime is refcounted.** First subscriber tunes; the last one releases it — or, with
+  a warm hold (`--warm`, from `warm_seconds`), leaves it tuned for a grace period so a reconnect
+  attaches to a live session. A quarantined session (tune failure, pump error) refuses new
+  subscribers and is torn down when its refcount reaches zero.
 * **Backpressure is per subscriber.** Each sub has a fixed ring; if a client stalls, its
   own queue drops whole packets and counts them. One slow client must never stall the pump
   or the other viewers — this is the failure mode the reference implementation solves by

@@ -19,7 +19,9 @@ the daemon is a static binary with no dependencies.
 
 Sessions are keyed by frequency, so every service on one multiplex shares one tuning. Filtering is
 per subscriber, so a stalled client drops its own packets instead of stalling the pump. Lifetimes
-are refcounts: the last viewer out stops the pump and frees the tuner.
+are refcounts: the last viewer out stops the pump and frees the tuner — unless `--warm <secs>` is
+set, in which case the multiplex is held for that long so a reconnect does not pay another tune
+(see "Keep the multiplex tuned briefly after the last viewer").
 
 ## HTTP surface (loopback only)
 
@@ -28,6 +30,9 @@ are refcounts: the last viewer out stops the pump and frees the tuner.
 | `/mux/<freq_khz>/<bw_mhz>` | whole multiplex, original PAT |
 | `/stream/<freq_khz>/<bw_mhz>/<sid>` | one service, PAT rewritten to a single programme |
 | `/status` | JSON: sessions, refs, subscribers, byte counts, drops, and the PID sets |
+
+`--serve [port] [--warm secs]` starts the HTTP sidecar; the daemon passes `warm_seconds` from
+`config.json`.
 
 `/status` is the diagnostic that settles most "channel X is broken" reports:
 
@@ -149,6 +154,39 @@ proxy selects on the request context so a client leaving unblocks the upstream r
 The slow-start symptom was the keyframe gate timer, not discovery: a second subscriber joining a
 live session starts in ~0.25 s with no retune and no PSI walk. A per-frequency PAT/PMT cache buys
 little against real staleness risk.
+
+### Keep the multiplex tuned briefly after the last viewer
+
+A player that opens the URL twice (a probe, then the transcoder), a scanner that retries, or a
+viewer zapping back all pay the full tune + lock + PAT/PMT walk if the session is torn down the
+instant the last subscriber leaves. `--warm <secs>` keeps the session instead: the pump keeps
+reading and dropping, a new subscriber attaches to a live session, and a timer closes it when the
+window expires. The daemon passes `warm_seconds` (default 90) from `config.json`, so one knob covers
+both engines; `0` restores immediate release.
+
+* **The timer is generation-stamped.** Every attach bumps `warm_gen`; a timer armed for an older
+  idle period sees the change and returns instead of closing a session someone is watching. The
+  same bump is how an out-of-band close (eviction) tells the timer to stand down, which is what
+  stops two paths retiring the same struct.
+* **A warm session is evictable.** With every slot taken, a new frequency evicts the
+  longest-idle warm session rather than returning 503. A session with a viewer is never a
+  candidate.
+* **Cost is a tuner and a session thread** for `warm_secs` after the last viewer, the same trade
+  the recorder engine already makes. `/status` reports `warm` and `idle_ms` per session, and the
+  box UI shows the tuner as "warm, no viewer" instead of busy.
+
+A/B on the box, LCN 70 (7 HD, HEVC), same binary both arms, only `--warm` changed, 10 opens per arm
+alternating in two rounds, each open a 3 s read followed by a 4 s gap:
+
+    warm=0   median 1.44 s   values 1.36 1.68 1.24 1.87 1.34 1.53 1.70 0.97 0.91 1.89
+    warm=90  median 0.70 s   values 1.32 0.44 0.67 0.88 0.55 1.16 0.72 0.40 0.50 1.02
+
+The first open of each warm arm is cold by construction (1.32, 1.16); every later one attached to
+the warm session (`SUB_ATTACH … warm=1`) and started in 0.40–1.02 s. So the hold removes the tune
+and the PSI walk, ~0.8 s, and what remains is the keyframe gate — the floor for any join. Sidecar
+log lines added for this, and for attributing a later stall: `SUB_ATTACH`, `SUB_FIRSTVIDEO`
+(client-visible start, ms from attach, gated or timer), `SESSION_WARM`, and
+`SESSION_CLOSED … reason=warm-expired|evicted`.
 
 ## Measured
 

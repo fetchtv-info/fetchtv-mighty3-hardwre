@@ -281,7 +281,8 @@ func (h *hdhr) ensureHdpump() {
 		return
 	}
 	cmd := exec.Command("/lib/ld-linux-armhf.so.3",
-		"--library-path", "/lib:/usr/local/lib:/home/hybroad/lib", bin, "--serve", port)
+		"--library-path", "/lib:/usr/local/lib:/home/hybroad/lib", bin,
+		"--serve", port, "--warm", strconv.Itoa(h.cfg().WarmSeconds))
 	if logf, err := os.OpenFile(filepath.Join(h.root, "logs", "hdpump.log"),
 		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
 		cmd.Stdout, cmd.Stderr = logf, logf
@@ -324,6 +325,11 @@ type recpumpSession struct {
 	Lock     int `json:"lock"`
 	Quality  int `json:"quality"`
 	Strength int `json:"strength"`
+	// Warm is set while the sidecar holds this multiplex for nobody: the
+	// tuner is kept for warm_seconds after the last viewer so a reconnect
+	// does not pay another tune.
+	Warm   int   `json:"warm"`
+	IdleMS int64 `json:"idle_ms"`
 	Subs  []struct {
 		Sid   int   `json:"sid"`
 		Bytes int64 `json:"bytes"`
@@ -380,6 +386,12 @@ func (h *hdhr) pumpInfo() []map[string]any {
 	for _, s := range h.recpumpSessions() {
 		chans := []map[string]any{}
 		for _, sub := range s.Subs {
+			if sub.Sid == 0 {
+				// A whole-multiplex subscriber: the EIT scanner (or any /mux
+				// client). It is not a channel, so do not dress it up as one.
+				chans = append(chans, map[string]any{"sid": 0, "lcn": 0, "name": "whole mux"})
+				continue
+			}
 			lcn := h.progs.lcnFor(sub.Sid)
 			entry := map[string]any{"sid": sub.Sid}
 			if lcn != "" {
@@ -403,6 +415,7 @@ func (h *hdhr) pumpInfo() []map[string]any {
 			"lock":     s.Lock,
 			"quality":  s.Quality,
 			"strength": s.Strength,
+			"warm":     len(s.Subs) == 0,
 		})
 	}
 	return out
@@ -415,6 +428,10 @@ func (h *hdhr) recpumpSlots() []string {
 	for _, s := range h.recpumpSessions() {
 		var who []string
 		for _, sub := range s.Subs {
+			if sub.Sid == 0 {
+				who = append(who, "whole mux")
+				continue
+			}
 			name := h.progs.lcnFor(sub.Sid)
 			if name != "" {
 				if n := h.channelName(name); n != "" {
@@ -428,6 +445,10 @@ func (h *hdhr) recpumpSlots() []string {
 		}
 		out = append(out, fmt.Sprintf("tuner%d: %d.%03d MHz, %s (%d viewer%s)",
 			s.Tuner, s.Freq/1000, s.Freq%1000, strings.Join(who, ", "), len(s.Subs), plural(len(s.Subs))))
+		if len(s.Subs) == 0 {
+			out[len(out)-1] = fmt.Sprintf("tuner%d: %d.%03d MHz, warm (idle %ds)",
+				s.Tuner, s.Freq/1000, s.Freq%1000, s.IdleMS/1000)
+		}
 	}
 	return out
 }

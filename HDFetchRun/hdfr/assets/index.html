@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>HDFetchRun</title>
-<link rel="stylesheet" href="/ui.css?v=15">
+<link rel="stylesheet" href="/ui.css?v=41">
 </head>
 <body>
 <!-- The page is deliberately transparent when idle: the video plane is
@@ -11,6 +11,82 @@
 <div id="osd" class="hidden">
   <div id="osd-ch">--</div>
   <div id="osd-name"></div>
+</div>
+
+<!-- Live pause OSD: only while paused (the buffer readout is noise during
+     normal viewing). -->
+<div id="tsosd" class="hidden">
+  <div id="ts-title">Paused</div>
+  <div id="ts-bar"><i id="ts-fill"></i></div>
+  <div class="tsrow"><span id="ts-count">0:00</span><span id="ts-live">LIVE -0:00</span></div>
+</div>
+
+<div id="chpick" class="hidden">
+  <div class="cp-box cp-side" id="cp-prev"><i class="cp-fill" id="cp-prev-fill"></i><div class="cp-in">
+    <div class="cp-top"><span class="cp-lcn" id="cp-prev-lcn"></span><span class="cp-name" id="cp-prev-name"></span></div>
+    <div class="cp-prog" id="cp-prev-prog"></div><div class="cp-next" id="cp-prev-next"></div></div></div>
+  <div class="cp-box cp-mid" id="cp-cur"><i class="cp-fill" id="cp-cur-fill"></i><div class="cp-in">
+    <div class="cp-top"><span class="cp-lcn" id="cp-cur-lcn"></span><span class="cp-name" id="cp-cur-name"></span></div>
+    <div class="cp-prog" id="cp-cur-prog"></div><div class="cp-next" id="cp-cur-next"></div></div></div>
+  <div class="cp-box cp-side" id="cp-next"><i class="cp-fill" id="cp-next-fill"></i><div class="cp-in">
+    <div class="cp-top"><span class="cp-lcn" id="cp-next-lcn"></span><span class="cp-name" id="cp-next-name"></span></div>
+    <div class="cp-prog" id="cp-next-prog"></div><div class="cp-next" id="cp-next-next"></div></div></div>
+</div>
+<div id="cp-clock" class="hidden"></div>
+
+<div id="toast" class="hidden"></div>
+
+<div id="recs" class="hidden">
+  <div class="rhead">
+    <div class="rbrand" id="r-brand">Recordings</div>
+    <div class="rsub" id="r-sub"></div>
+    <div class="rclock" id="r-clock"></div>
+  </div>
+  <div class="ropts" id="r-opts"></div>
+  <div class="rbody" id="r-body"></div>
+  <div class="rfoot" id="r-foot"></div>
+</div>
+
+<div id="rconfirm" class="hidden">
+  <div class="cfcard">
+    <div class="cfmsg" id="cf-msg"></div>
+    <div class="cfacts" id="cf-acts"></div>
+    <div class="cfhint">left/right: choose &nbsp;&middot;&nbsp; OK: select &nbsp;&middot;&nbsp; back: cancel</div>
+  </div>
+</div>
+
+<div id="rdetail" class="hidden">
+  <div class="rdcard">
+    <div class="rdmeta" id="rd-meta"></div>
+    <div class="rdtitle" id="rd-title"></div>
+    <div class="rddetail" id="rd-detail"></div>
+    <div class="rddesc" id="rd-desc"></div>
+    <div class="rdactions" id="rd-actions"></div>
+    <div class="rdhint">left/right: action &nbsp;&middot;&nbsp; OK: select &nbsp;&middot;&nbsp; back: close</div>
+  </div>
+</div>
+
+<div id="guide" class="hidden">
+  <div class="ghead">
+    <div class="gbrand">Guide</div>
+    <div class="gsub" id="g-range"></div>
+    <div class="gclock" id="g-clock"></div>
+  </div>
+  <div class="gtime"><div class="gchspacer"></div><div class="gticks" id="g-ticks"></div></div>
+  <div class="gbody" id="g-body"></div>
+  <div class="gfoot">left/right: time &nbsp;&middot;&nbsp; up/down: channel &nbsp;&middot;&nbsp; OK: programme &nbsp;&middot;&nbsp; back: close</div>
+</div>
+
+<div id="gpop" class="hidden">
+  <div class="gpcard">
+    <div class="gpmeta" id="gp-meta"></div>
+    <div class="gptitle" id="gp-title"></div>
+    <div class="gpdetail" id="gp-detail"></div>
+    <div class="gpdesc" id="gp-desc"></div>
+    <div class="gpactions" id="gp-actions"></div>
+    <div class="gpnote" id="gp-note"></div>
+    <div class="gphint">left/right: action &nbsp;&middot;&nbsp; OK: select &nbsp;&middot;&nbsp; back: close</div>
+  </div>
 </div>
 
 <div id="menu" class="hidden">
@@ -37,6 +113,6 @@
 
 <div id="msg" class="hidden"></div>
 
-<script src="/app.js?v=15"></script>
+<script src="/app.js?v=41"></script>
 </body>
 </html>

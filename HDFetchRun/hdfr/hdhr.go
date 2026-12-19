@@ -125,9 +125,9 @@ type hdhr struct {
 	// refusal must not be blamed on a tuner that was never stuck.
 	recOKPath string
 	noFileN   map[string]int
-	cmds    *cmdQueue
-	log     *Logger
-	cfgPath string
+	cmds      *cmdQueue
+	log       *Logger
+	cfgPath   string
 
 	// cfgGood is the last config that parsed and validated. The menu rewrites
 	// config.json on every change, so a half-written file or a typo must not
@@ -146,6 +146,10 @@ type hdhr struct {
 	root    string
 	port    int
 	guide   *GuideStore
+	eit     *eitStore
+	recs    *recManager // hdpump recordings + metadata
+	art     *artStore   // TVmaze artwork cache
+	sched   *schedManager // guide schedules + series rules
 
 	mu       sync.Mutex
 	channels []Channel
@@ -311,8 +315,8 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 	h := &hdhr{cmds: cmds, log: log, cfgPath: cfgPath, root: root, port: port, guide: guide,
 		streams: map[string]*liveStream{}, recGate: make(chan struct{}, 1),
 		progs: loadProgramMap(root), aliases: loadAliases(root), overrides: loadOverrides(root),
-		audio: loadAudioOnly(root),
-		learn: loadLearnState(root),
+		audio:   loadAudioOnly(root),
+		learn:   loadLearnState(root),
 		noFileN: map[string]int{}}
 	h.recOKPath = filepath.Join(root, "state", "recorder-ok.txt")
 	h.loadRecorderOK()
@@ -321,6 +325,10 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 	}
 	go h.reapStaleStreams()
 	h.loadChannels()
+	h.eit = newEITStore(h, log, root)
+	h.art = newArtStore(h, root)
+	h.recs = newRecManager(h)
+	h.sched = newSchedManager(h, root)
 	// A box that has never played anything has no program numbers; learn them
 	// once, in the background, so the recpump engine can serve every channel
 	// without each one having to be watched first.
@@ -464,6 +472,14 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 
 	mux.HandleFunc("/api/guide", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
+			if h.cfg().GuideSource == "eit" {
+				if !h.eit.ScanAsync("manual") {
+					writeJSON(w, map[string]any{"ok": false, "detail": "scan already running"})
+					return
+				}
+				writeJSON(w, map[string]any{"ok": true, "detail": "EIT scan started"})
+				return
+			}
 			if !h.guide.RefreshAsync() {
 				writeJSON(w, map[string]any{"ok": false, "detail": "refresh already running"})
 				return
@@ -471,7 +487,55 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 			writeJSON(w, map[string]any{"ok": true, "detail": "refresh started"})
 			return
 		}
-		writeJSON(w, h.guide.Status())
+		writeJSON(w, h.guideStatus())
+	})
+
+	mux.HandleFunc("/api/now", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"now": time.Now().Unix(), "items": h.nowGuide()})
+	})
+
+	h.registerIcon(mux)
+	h.registerGuideGrid(mux)
+	h.registerRecordings(mux)
+	h.registerArtwork(mux)
+	h.registerScheduler(mux)
+
+	mux.HandleFunc("/api/eit", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			if !h.eit.ScanAsync("manual") {
+				writeJSON(w, map[string]any{"ok": false, "detail": "scan already running"})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true, "detail": "EIT scan started"})
+			return
+		}
+		writeJSON(w, h.eit.Status())
+	})
+
+	mux.HandleFunc("/api/guide/source", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		name := r.URL.Query().Get("name")
+		if name != "xml" && name != "eit" {
+			http.Error(w, "unknown guide source: "+name, http.StatusBadRequest)
+			return
+		}
+		cfg := h.cfg()
+		cfg.GuideSource = name
+		if err := saveConfig(h.cfgPath, cfg); err != nil {
+			http.Error(w, "cannot save config: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		h.log.Printf("guide: source set to %s", name)
+		out := map[string]any{"ok": true, "source": name}
+		if name == "eit" {
+			out["scanning"] = h.eit.ScanAsync("source")
+		} else {
+			out["refreshing"] = h.guide.RefreshAsync()
+		}
+		writeJSON(w, out)
 	})
 
 	mux.HandleFunc("/api/device", func(w http.ResponseWriter, r *http.Request) {
@@ -549,6 +613,16 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 		}
 	}()
 	return h
+}
+
+// guideStatus merges the XMLTV cache state with the EIT scanner state; the UI
+// and /api/guide both read whichever source is active from this.
+func (h *hdhr) guideStatus() map[string]any {
+	m := h.guide.Status()
+	if h.eit != nil {
+		m["eit"] = h.eit.Status()
+	}
+	return m
 }
 
 // activeStreams reports the tuners currently in use, for /api/state.

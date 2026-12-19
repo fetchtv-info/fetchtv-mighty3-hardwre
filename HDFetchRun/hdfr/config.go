@@ -41,11 +41,22 @@ type Config struct {
 	// the menu only has to write a city name. Set it empty and use guide_url
 	// for a custom feed.
 	GuideCity string `json:"guide_city"`
-	// WarmSeconds keeps a tuner recording for this long after the last viewer
-	// leaves, so a repeat request for the same channel is instant instead of
-	// waiting ~5s for the box to start a recorder. Scanners give up after five
-	// seconds, so this is what makes a rescan succeed; it costs a tuner while
-	// warm. 0 disables it.
+	// GuideSource selects the guide: "xml" (download XMLTV from xmltv.net, the
+	// default) or "eit" (scan the broadcasters' own EIT tables off each
+	// multiplex with an idle network tuner and build an XMLTV cache from them).
+	// Exclusive by design: the two guides disagree about episode numbers and
+	// one multiplex has been seen sending a shifted clock.
+	GuideSource string `json:"guide_source"`
+	// EitScanHours is how often the EIT scan walks every multiplex (0 disables
+	// the automatic scan). A pass reads each mux for ~22 s through hdpump and
+	// reuses a session already serving a viewer on that frequency.
+	EitScanHours int `json:"eit_scan_hours"`
+	// WarmSeconds keeps a tuner for this long after the last viewer leaves, so
+	// a repeat request for the same channel is instant instead of waiting ~5s
+	// for the box to start a recorder. Scanners give up after five seconds, so
+	// this is what makes a rescan succeed; it costs a tuner while warm. The
+	// recorder engine keeps the recording; the recpump engine keeps the
+	// multiplex tuned and hands the flag to hdpump. 0 disables it.
 	WarmSeconds int `json:"warm_seconds"`
 	// MinFreeGB releases a warm recorder when the PVR volume has less free
 	// space than this, instead of holding it. A warm recorder writes a live
@@ -92,6 +103,35 @@ type Config struct {
 	// otherwise believes it is 1970, which breaks TLS, guide freshness and
 	// recording timestamps. Empty disables it.
 	NTPServer string `json:"ntp_server"`
+	// TSBufferMin is the live pause buffer length in minutes (30, 60, 90 or
+	// 120). The box's time-shift ring is fixed-size and reused in place, so a
+	// bigger buffer costs no more space once full; it only gives a pause more
+	// room before the paused point falls off the tail.
+	TSBufferMin int `json:"ts_buffer_min"`
+	// RecPrePadMin / RecPostPadMin add this many minutes before the scheduled
+	// start and after the scheduled stop of a recording (0-30, default 2/5).
+	// Instant recordings start immediately but still use the post pad.
+	RecPrePadMin  int `json:"rec_pre_pad_min"`
+	RecPostPadMin int `json:"rec_post_pad_min"`
+
+	// Recordings page preferences (remembered across reloads/reboots).
+	// rec_sort: latest|oldest|alpha|duration, rec_group: none|show,
+	// rec_view: list|grid, rec_filter: all|unwatched.
+	RecSort   string `json:"rec_sort"`
+	RecGroup  string `json:"rec_group"`
+	RecView   string `json:"rec_view"`
+	RecFilter string `json:"rec_filter"`
+
+	// Scheduler page preferences: sched_sort next|alpha, sched_view list|grid,
+	// sched_filter all|unscheduled.
+	SchedSort   string `json:"sched_sort"`
+	SchedView   string `json:"sched_view"`
+	SchedFilter string `json:"sched_filter"`
+	// RecMinFreeGB is the free-space floor for recordings: when the SATA
+	// volume drops below this, HDFR deletes watched recordings (oldest first,
+	// then newest) and then oldest unwatched until space is back above it.
+	// 0 disables auto-delete.
+	RecMinFreeGB int `json:"rec_min_free_gb"`
 }
 
 var hex8 = regexp.MustCompile(`^[0-9A-Fa-f]{8}$`)
@@ -111,6 +151,8 @@ func defaultConfig() Config {
 		// city; guide_url stays free for a custom feed.
 		GuideCity:         "Adelaide",
 		GuideRefreshHours: 24,
+		GuideSource:       "xml",
+		EitScanHours:      12,
 		NTPServer:         "pool.ntp.org",
 		WarmSeconds:       90,
 		MinFreeGB:         5,
@@ -124,7 +166,20 @@ func defaultConfig() Config {
 		// 15 minutes is the compromise between a useful "is it getting worse"
 		// trace and a tuner that is busy when someone wants to watch.
 		SignalSweepMinutes: 15,
-		RadioNames:        append([]string(nil), defaultRadioNames...),
+		RadioNames:         append([]string(nil), defaultRadioNames...),
+		// 30 minutes: the ring evicts while paused, so a long pause can lose
+		// the very frame it is holding. A modest buffer is safer than 4 hours.
+		TSBufferMin:   30,
+		RecPrePadMin:  2,
+		RecPostPadMin: 5,
+		RecSort:       "latest",
+		RecGroup:      "none",
+		RecView:       "list",
+		RecFilter:     "all",
+		SchedSort:     "next",
+		SchedView:     "list",
+		SchedFilter:   "all",
+		RecMinFreeGB:  10,
 	}
 }
 
@@ -205,6 +260,63 @@ func (c Config) validate() error {
 	}
 	if c.GuideRefreshHours < 0 || c.GuideRefreshHours > 168 {
 		return fmt.Errorf("guide_refresh_hours %d out of range 0..168", c.GuideRefreshHours)
+	}
+	switch c.GuideSource {
+	case "", "xml", "eit":
+	default:
+		return fmt.Errorf("guide_source %q must be xml or eit", c.GuideSource)
+	}
+	if c.EitScanHours < 0 || c.EitScanHours > 168 {
+		return fmt.Errorf("eit_scan_hours %d out of range 0..168", c.EitScanHours)
+	}
+	switch c.TSBufferMin {
+	case 30, 60, 90, 120:
+	default:
+		return fmt.Errorf("ts_buffer_min %d must be 30, 60, 90 or 120", c.TSBufferMin)
+	}
+	if c.RecPrePadMin < 0 || c.RecPrePadMin > 30 {
+		return fmt.Errorf("rec_pre_pad_min %d out of range 0..30", c.RecPrePadMin)
+	}
+	if c.RecPostPadMin < 0 || c.RecPostPadMin > 30 {
+		return fmt.Errorf("rec_post_pad_min %d out of range 0..30", c.RecPostPadMin)
+	}
+	switch c.RecSort {
+	case "latest", "oldest", "alpha", "duration":
+	default:
+		return fmt.Errorf("rec_sort %q must be latest, oldest, alpha or duration", c.RecSort)
+	}
+	switch c.RecGroup {
+	case "none", "show":
+	default:
+		return fmt.Errorf("rec_group %q must be none or show", c.RecGroup)
+	}
+	switch c.RecView {
+	case "list", "grid":
+	default:
+		return fmt.Errorf("rec_view %q must be list or grid", c.RecView)
+	}
+	switch c.RecFilter {
+	case "all", "unwatched":
+	default:
+		return fmt.Errorf("rec_filter %q must be all or unwatched", c.RecFilter)
+	}
+	switch c.SchedSort {
+	case "next", "alpha":
+	default:
+		return fmt.Errorf("sched_sort %q must be next or alpha", c.SchedSort)
+	}
+	switch c.SchedView {
+	case "list", "grid":
+	default:
+		return fmt.Errorf("sched_view %q must be list or grid", c.SchedView)
+	}
+	switch c.SchedFilter {
+	case "all", "unscheduled":
+	default:
+		return fmt.Errorf("sched_filter %q must be all or unscheduled", c.SchedFilter)
+	}
+	if c.RecMinFreeGB < 0 || c.RecMinFreeGB > 100000 {
+		return fmt.Errorf("rec_min_free_gb %d out of range", c.RecMinFreeGB)
 	}
 	return nil
 }

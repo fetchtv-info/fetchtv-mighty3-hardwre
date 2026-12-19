@@ -217,6 +217,9 @@ type tvhProgramme struct {
 	Title     string
 	Desc      string
 	Image     string
+	SubTitle  string
+	Episode   string
+	Rating    string
 }
 
 // epgCache holds the parsed guide. The XMLTV file is ~9 MB, so it is parsed
@@ -270,8 +273,11 @@ func parseXMLTV(path string) ([]tvhProgramme, error) {
 
 	var progs []tvhProgramme
 	var (
-		cur  *tvhProgramme
-		inEl string
+		cur      *tvhProgramme
+		inEl     string
+		inEpSys  string
+		epNS     string
+		inRating bool
 	)
 	for {
 		tok, err := dec.Token()
@@ -297,10 +303,29 @@ func parseXMLTV(path string) ([]tvhProgramme, error) {
 					}
 				}
 				cur = &p
+				epNS = ""
+				inEpSys = ""
+				inRating = false
 			case "title":
 				inEl = "title"
 			case "desc":
 				inEl = "desc"
+			case "sub-title":
+				inEl = "sub-title"
+			case "episode-num":
+				inEl = "episode-num"
+				inEpSys = ""
+				for _, a := range t.Attr {
+					if a.Name.Local == "system" {
+						inEpSys = a.Value
+					}
+				}
+			case "rating":
+				inRating = true
+			case "value":
+				if inRating {
+					inEl = "rating"
+				}
 			case "icon":
 				if cur != nil && cur.Image == "" {
 					for _, a := range t.Attr {
@@ -317,21 +342,64 @@ func parseXMLTV(path string) ([]tvhProgramme, error) {
 					cur.Title += string(t)
 				case "desc":
 					cur.Desc += string(t)
+				case "sub-title":
+					cur.SubTitle += string(t)
+				case "episode-num":
+					if inEpSys == "SxxExx" {
+						cur.Episode += string(t)
+					} else if inEpSys == "xmltv_ns" {
+						epNS += string(t)
+					}
+				case "rating":
+					cur.Rating += string(t)
 				}
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
 			case "programme":
 				if cur != nil && cur.ChannelID != "" && cur.Start > 0 {
+					cur.Title = strings.TrimSpace(cur.Title)
+					cur.Desc = strings.TrimSpace(cur.Desc)
+					cur.SubTitle = strings.TrimSpace(cur.SubTitle)
+					cur.Episode = strings.TrimSpace(cur.Episode)
+					cur.Rating = strings.TrimSpace(cur.Rating)
+					if cur.Episode == "" && epNS != "" {
+						cur.Episode = episodeFromXMLTVNS(epNS)
+					}
 					progs = append(progs, *cur)
 				}
 				cur = nil
-			case "title", "desc":
+				epNS = ""
+				inEpSys = ""
+				inRating = false
+			case "title", "desc", "sub-title", "episode-num":
+				inEl = ""
+			case "rating":
+				inRating = false
 				inEl = ""
 			}
 		}
 	}
 	return progs, nil
+}
+
+// episodeFromXMLTVNS turns the zero-based xmltv_ns form "0.5." (season . episode
+// . part, "total" optional) into S01E06. Unparseable values return "".
+func episodeFromXMLTVNS(v string) string {
+	parts := strings.Split(strings.TrimSpace(v), ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	seas, ep := parts[0], parts[1]
+	if i := strings.IndexByte(ep, '/'); i >= 0 {
+		ep = ep[:i]
+	}
+	s, err1 := strconv.Atoi(strings.TrimSpace(seas))
+	e, err2 := strconv.Atoi(strings.TrimSpace(ep))
+	if err1 != nil || err2 != nil || s < 0 || e < 0 {
+		return ""
+	}
+	return fmt.Sprintf("S%02dE%02d", s+1, e+1)
 }
 
 // parseXMLTVTime reads the XMLTV timestamp form "20060102150405 +1000".

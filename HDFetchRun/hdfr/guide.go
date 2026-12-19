@@ -68,9 +68,9 @@ func newGuideStore(root string, log *Logger, cfg func() Config) (*GuideStore, er
 	// A box upgraded from the earlier PVR harness still has its cache on disk.
 	// Adopt it once so the guide works before the first fetch, then never look
 	// at that path again.
-	if _, err := os.Stat(g.Path()); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(g.xmlPath()); errors.Is(err, os.ErrNotExist) {
 		if st, err := os.Stat(legacyGuidePath); err == nil && st.Size() >= guideMinBytes {
-			if err := copyFile(legacyGuidePath, g.Path()); err == nil {
+			if err := copyFile(legacyGuidePath, g.xmlPath()); err == nil {
 				g.mu.Lock()
 				g.status.Size = st.Size()
 				g.status.LastOK = st.ModTime()
@@ -84,7 +84,23 @@ func newGuideStore(root string, log *Logger, cfg func() Config) (*GuideStore, er
 	return g, nil
 }
 
-func (g *GuideStore) Path() string { return filepath.Join(g.dir, guideFileName) }
+// xmlPath is the XMLTV cache downloaded from the feed. Path is whichever guide
+// the configured source makes active: that file, or the EIT-built one.
+func (g *GuideStore) xmlPath() string { return filepath.Join(g.dir, guideFileName) }
+
+func (g *GuideStore) Path() string {
+	if g.cfg().GuideSource == "eit" {
+		return filepath.Join(filepath.Dir(g.dir), eitDirName, eitGuideName)
+	}
+	return g.xmlPath()
+}
+
+func (g *GuideStore) guideSource() string {
+	if g.cfg().GuideSource == "eit" {
+		return "eit"
+	}
+	return "xml"
+}
 
 // caBundlePath is the CA store shipped with HDFR, used instead of the box's own
 // (2014-era) trust store.
@@ -149,6 +165,7 @@ func (g *GuideStore) Status() map[string]any {
 		"checked":    st.Checked,
 		"source":     st.Source,
 		"refreshing": running,
+		"mode":       g.guideSource(),
 	}
 	if !st.LastOK.IsZero() {
 		if clockIsBogus() {
@@ -209,11 +226,11 @@ func (g *GuideStore) refresh() error {
 	if err := validateGuide(body); err != nil {
 		return err
 	}
-	tmp := g.Path() + ".tmp"
+	tmp := g.xmlPath() + ".tmp"
 	if err := writeFileSync(tmp, body, 0o644); err != nil {
 		return fmt.Errorf("write cache: %w", err)
 	}
-	if err := os.Rename(tmp, g.Path()); err != nil {
+	if err := os.Rename(tmp, g.xmlPath()); err != nil {
 		os.Remove(tmp)
 		return fmt.Errorf("install cache: %w", err)
 	}
@@ -287,6 +304,12 @@ func validateGuide(body []byte) error {
 // daemon start instead.
 func (g *GuideStore) Loop() {
 	for {
+		if g.cfg().GuideSource == "eit" {
+			// The EIT scanner owns the guide in this mode; the XMLTV cache is
+			// left as it was for the day the source is switched back.
+			time.Sleep(guideCheckEvery)
+			continue
+		}
 		hours := g.cfg().GuideRefreshHours
 		g.mu.Lock()
 		last, size, attempted := g.status.LastOK, g.status.Size, g.attempted
