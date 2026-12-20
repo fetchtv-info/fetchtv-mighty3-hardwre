@@ -19,7 +19,7 @@
     UP: 38, DOWN: 40, LEFT: 37, RIGHT: 39,
     OK: 1073741994, MENU: 1073742338, BACK: 213, EXIT: 203,
     CHUP: 1073741869, CHDOWN: 1073741867,
-    GUIDE: 224, APPS: 1073741974, REC: 210, PLAY: 415, STOP: 413,
+    GUIDE: 224, APPS: 1073741974, REC: 210, PLAY: 415, STOP: 413, INFO: 209,
     RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406
   };
 
@@ -90,6 +90,12 @@
   };
   var tuneSeq = 0;
   var liveRec = { at: 0, lcn: 0 }; /* double-tap REC while live -> series link */
+  var infoUi = { open: false, view: 0, kind: "live", lcn: 0, seq: 0, data: null, timer: null,
+    tick: null, pausedWas: false, loadedAt: 0, audioSel: -1, note: "",
+    rec: null, streams: null, streamErr: "", playId: "" };
+  var weakSig = { active: false, lcn: 0, name: "", strength: -1, quality: -1,
+    threshold: 0 };
+  var tunePending = false;
 
   /* ---------- helpers -------------------------------------------------- */
 
@@ -189,8 +195,108 @@
     x.send(JSON.stringify({ channels: channels }));
   }
 
+  function weakReadSignal() {
+    var out = { s: -1, q: -1 };
+    try {
+      if (p && p.Ag_dvb_getCurrentSignalStrength) {
+        var v = p.Ag_dvb_getCurrentSignalStrength(0);
+        if (v !== undefined && v !== null) { out.s = num(v); }
+      }
+    } catch (e) {}
+    try {
+      if (p && p.Ag_dvb_getCurrentSignalQuality) {
+        var q = p.Ag_dvb_getCurrentSignalQuality(0);
+        if (q !== undefined && q !== null) { out.q = num(q); }
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  function weakHide() {
+    var w = document.getElementById("weak");
+    if (w) { w.className = "hidden"; }
+  }
+
+  function weakShow() {
+    var w = document.getElementById("weak");
+    if (!w) { return; }
+    document.getElementById("wk-ch").textContent =
+      "CH " + weakSig.lcn + (weakSig.name ? " \u00b7 " + weakSig.name : "");
+    var detail = "Strength " + (weakSig.strength >= 0
+      ? weakSig.strength + " / 1000 (" + Math.round(weakSig.strength / 10) + "%)"
+      : "unknown");
+    if (weakSig.quality >= 0) { detail += "  \u00b7  quality " + weakSig.quality; }
+    if (weakSig.threshold > 0) { detail += "  \u00b7  guard " + weakSig.threshold; }
+    document.getElementById("wk-detail").textContent = detail;
+    var hint = "OK: retry";
+    if (lastLcn) { hint += "  \u00b7  BACK: previous channel"; }
+    hint += "  \u00b7  CH+/\u2212: change channel";
+    document.getElementById("wk-hint").textContent = hint;
+    w.className = "";
+  }
+
+  function weakSuspend() {
+    weakHide();
+    if (mode === "weak") { mode = "live"; }
+  }
+
+  function weakRestore() {
+    if (!weakSig.active) { return false; }
+    weakHide();
+    mode = "weak";
+    weakShow();
+    log("weak: restore lcn=" + weakSig.lcn);
+    return true;
+  }
+
+  function tuneScheduleTs(seq, tunedAt) {
+    var wait = Math.max(0, 3000 - (Date.now() - tunedAt));
+    setTimeout(function () {
+      if (seq === tuneSeq && !weakSig.active && (mode === "live" || mode === "menu")) {
+        tsStart("tune");
+      }
+    }, wait);
+  }
+
+  function tuneGuard(seq, lcn, attempt, tunedAt) {
+    if (seq !== tuneSeq || weakSig.active) { return; }
+    var th = weakThreshold();
+    if (!th) { tunePending = false; tuneScheduleTs(seq, tunedAt); return; }
+    var rd = weakReadSignal();
+    /* A fresh reading can take a moment on some muxes; retry a couple of times
+       before letting an unknown reading through. */
+    if (rd.s < 0 && rd.q < 0 && attempt < 2) {
+      setTimeout(function () { tuneGuard(seq, lcn, attempt + 1, tunedAt); }, 700);
+      return;
+    }
+    var bad = (rd.s >= 0 && rd.s < th) || (rd.q >= 0 && rd.q < th);
+    if (!bad) { tunePending = false; tuneScheduleTs(seq, tunedAt); return; }
+    if (mode === "info") { closeInfo(); }
+    var c = channels[idx] || { lcn: lcn, name: "" };
+    weakSig.active = true;
+    weakSig.lcn = lcn;
+    weakSig.name = c.name || "";
+    weakSig.strength = rd.s;
+    weakSig.quality = rd.q;
+    weakSig.threshold = th;
+    tunePending = false;
+    tsStop("weak", true);
+    /* The decoder can spin on an unusable stream and make the whole page feel
+       sluggish; release it while the message is up. OK retries, BACK swaps. */
+    call("Ag_dvb_stop", [0]);
+    hideOsd(); hideMsg();
+    weakShow();
+    mode = "weak";
+    log("tune: weak signal lcn=" + lcn + " strength=" + rd.s + " quality=" + rd.q + " threshold=" + th);
+  }
+
   function tune(lcn, why) {
     var seq = ++tuneSeq;
+    weakSig.active = false;
+    tunePending = false;
+    weakHide();
+    if (mode === "weak") { mode = "live"; }
+    hideMsg();
     liveRec.at = 0; liveRec.lcn = 0;
     ts.lastTuneAt = Date.now();
     /* A live buffer holds the decoder: stop it before any retune, then start a
@@ -208,9 +314,9 @@
       if (prevLcn && prevLcn !== lcn) { lastLcn = prevLcn; }
       showOsd("CH " + c.lcn, c.name);
       reportViewing(c);
-      setTimeout(function () {
-        if (seq === tuneSeq && (mode === "live" || mode === "menu")) { tsStart("tune"); }
-      }, 3000);
+      tunePending = true;
+      var tunedAt = Date.now();
+      setTimeout(function () { tuneGuard(seq, lcn, 0, tunedAt); }, 1200);
     }
     return r;
   }
@@ -803,7 +909,7 @@
   }
 
   function pbTick() {
-    if (mode !== "play" || !pb.active) { return; }
+    if ((mode !== "play" && mode !== "pinfo") || !pb.active) { return; }
     var cur = num(call("Ag_localPlayer_File_GetCurTime", []));
     var tot = num(call("Ag_localPlayer_File_GetTotalTime", []));
     if (tot > 0) { pb.total = tot; }
@@ -817,7 +923,8 @@
       }
     }
     if (pb.mode === "paused" || pb.seekTarget !== null) {
-      showPbOsd();
+      /* Pause uses the Info overlay, not the old ts OSD. If the overlay is
+         hidden (BACK), stay paused without redisplaying anything. */
       pb.endHits = 0;
       return;
     }
@@ -922,6 +1029,18 @@
     }, 2000);
   }
 
+  function pbShowPauseInfo() {
+    if (!pb.active || !pb.id) { return; }
+    hideTsOsd();
+    if (mode === "pinfo" && infoUi.open && infoUi.kind === "play") {
+      renderPlayInfo();
+      infoArmTimer();
+      infoStartTick();
+      return;
+    }
+    if (mode === "play") { openPlayInfo(); }
+  }
+
   function pbTogglePause() {
     if (!pb.active || pb.restoring) { return; }
     /* A pending scrub is settled first: PLAY then means "play from here". */
@@ -934,7 +1053,11 @@
       var rr = call("Ag_localPlayer_File_Resume", []);
       pb.mode = "playing"; pb.pausedAt = 0;
       pb.snapPos = tgt; pb.snapUntil = Date.now() + 1500;
-      hideTsOsd();
+      if (mode === "pinfo") {
+        if (wasPaused) { closeInfo(); } else { renderPlayInfo(); infoArmTimer(); }
+      } else {
+        hideTsOsd();
+      }
       log("play: seek " + Math.round(tgt) + " + resume seek=" + sr + " resume=" + rr + (wasPaused ? " (from paused)" : ""));
       return;
     }
@@ -943,7 +1066,7 @@
       pb.mode = "playing"; pb.pausedAt = 0;
       pb.snapPos = null; pb.snapUntil = 0;
       pb.lastReport = Date.now();
-      hideTsOsd();
+      if (mode === "pinfo") { closeInfo(); } else { hideTsOsd(); }
       log("play: resume r=" + r + " pos=" + pb.pos);
       return;
     }
@@ -951,9 +1074,9 @@
     pb.mode = "paused";
     pb.pausedAt = Math.floor(Date.now() / 1000);
     pb.snapPos = pb.pos; pb.snapUntil = Date.now() + 1500;
-    showPbOsd();
     pbReport(false);
     log("play: pause r=" + r2 + " pos=" + pb.pos + " total=" + pb.total + " pausedAt=" + pb.pausedAt);
+    pbShowPauseInfo();
   }
 
   function pbSeekBy(delta) {
@@ -963,7 +1086,9 @@
     if (target < 0) { target = 0; }
     if (target > pb.total - 1) { target = pb.total > 1 ? pb.total - 1 : 0; }
     pb.seekTarget = target;
-    showPbOsd();
+    if (mode === "pinfo") { renderPlayInfo(); }
+    else if (pb.mode === "paused") { pbShowPauseInfo(); }
+    else { showPbOsd(); }
     if (pb.seekTimer) { clearTimeout(pb.seekTimer); }
     pb.seekTimer = setTimeout(pbSeekCommit, 1500);
     log("play: seek pending " + Math.round(target) + " (delta " + delta + ", mode " + pb.mode + ")");
@@ -983,14 +1108,14 @@
       pb.mode = "paused";
       /* A seek resumes playback by itself: re-issue pause once it lands. */
       setTimeout(function () {
-        if (mode === "play" && pb.active && pb.mode === "paused") {
+        if ((mode === "play" || mode === "pinfo") && pb.active && pb.mode === "paused") {
           call("Ag_localPlayer_File_Pause", []);
-          showPbOsd();
+          if (mode === "pinfo") { renderPlayInfo(); }
         }
       }, 400);
-      showPbOsd();
+      if (mode === "pinfo") { renderPlayInfo(); } else { hideTsOsd(); }
     } else {
-      showPbOsd();
+      if (mode === "pinfo") { renderPlayInfo(); } else { showPbOsd(); }
       var g = pb.gen;
       setTimeout(function () {
         if (pb.gen === g && mode === "play" && pb.active && pb.mode !== "paused" && pb.seekTarget === null) {
@@ -1001,10 +1126,14 @@
     log("play: seek " + Math.round(target) + " r=" + r + (wasPaused ? " re-pause" : ""));
   }
 
-  function finishPlayback(why, thenMenu) {
+  function finishPlayback(why, dest) {
     if (pb.restoring) { return; }
+    var menuDest = (dest === "menu" || dest === true);
+    if (infoUi.open && infoUi.kind === "play" && (mode === "pinfo" || mode === "play")) {
+      closeInfo();
+    }
     if (!pb.active && !pb.starting) {
-      if (thenMenu) { openMenu(); }
+      if (menuDest) { openMenu(); } else { openRecs(); }
       return;
     }
     if (pb.id && pb.total > 0) { pbReport(why === "ended"); }
@@ -1038,12 +1167,14 @@
           pb.seekTimer = null; pb.seekTarget = null;
           mode = "live";
           log("play: live restored");
-          if (thenMenu) {
+          if (menuDest) {
             openMenu();
           } else {
+            openRecs();
+            log("play: return recordings");
             if (ts.mode === "paused") { showTsOsd(); }
             setTimeout(function () {
-              if (mode === "live" && !ts.active) { tsStart("playback"); }
+              if ((mode === "live" || mode === "recs") && !ts.active) { tsStart("playback"); }
             }, 3000);
           }
         }, 2000);
@@ -1821,6 +1952,7 @@
   function openRecs() {
     if (mode !== "live" && mode !== "menu") { return; }
     if (mode === "menu") { closeMenu(); }
+    weakHide();
     hideOsd(); hideMsg(); clearDigits();
     if (ts.mode === "paused") { hideTsOsd(); }
     mode = "recs";
@@ -1849,7 +1981,12 @@
     $("recs").className = "hidden";
     $("rdetail").className = "hidden";
     mode = "live";
-    if (!silent && ts.mode === "paused") { showTsOsd(); }
+    if (!silent) {
+      if (weakRestore()) { log("recs: close"); return; }
+      if (ts.mode === "paused") { showTsOsd(); }
+    } else {
+      weakHide();
+    }
     log("recs: close");
   }
 
@@ -3099,6 +3236,7 @@
   function openGuide() {
     if (mode !== "live" && mode !== "menu") { return; }
     if (mode === "menu") { closeMenu(); }
+    weakHide();
     hideOsd(); hideMsg(); clearDigits();
     if (ts.mode === "paused") { hideTsOsd(); }
     gd.base = Math.floor(Date.now() / 1000 / G_STEP) * G_STEP - G_STEP;
@@ -3131,7 +3269,12 @@
     $("gpop").className = "hidden";
     gd.popRow = null; gd.popProg = null;
     mode = "live";
-    if (!silent && ts.mode === "paused") { showTsOsd(); }
+    if (!silent) {
+      if (weakRestore()) { log("guide: close"); return; }
+      if (ts.mode === "paused") { showTsOsd(); }
+    } else {
+      weakHide();
+    }
     log("guide: close");
   }
 
@@ -3251,7 +3394,11 @@
       if (row.lcn === viewLcn || (row.lcns && row.lcns.indexOf(viewLcn) >= 0)) { target = viewLcn; }
       var same = target === viewLcn;
       closeGuide(true);
-      if (same) { log("guide: view same channel " + target); return; }
+      if (same) {
+        log("guide: view same channel " + target);
+        weakRestore();
+        return;
+      }
       log("guide: view lcn=" + target);
       tune(target, "guide");
       return;
@@ -3494,6 +3641,59 @@
     return null;
   }
 
+  var weakThresholds = [0, 250, 300, 350, 400, 450, 500, 550, 600, 700, 800];
+  var weakSel = 0;
+
+  function weakThreshold() {
+    var v = daemon ? num(daemon.weak_signal_threshold) : 500;
+    if (isNaN(v)) { return 500; }
+    return Math.max(0, Math.min(1000, v));
+  }
+
+  function weakThresholdLabel(v) { return v === 0 ? "off" : v + " / 1000"; }
+
+  function openWeakThresholdPicker() {
+    mode = "weaksig";
+    hideOsd();
+    var cur = weakThreshold();
+    weakSel = 0;
+    for (var i = 0; i < weakThresholds.length; i++) {
+      if (weakThresholds[i] === cur) { weakSel = i; }
+    }
+    showModal("Weak signal threshold", "channels below this strength show a message instead of a black screen");
+    renderWeakThreshold();
+    menuEl.className = "";
+    log("weak signal threshold picker");
+  }
+
+  function renderWeakThreshold() {
+    modalList.innerHTML = "";
+    var cur = weakThreshold();
+    for (var i = 0; i < weakThresholds.length; i++) {
+      var v = weakThresholds[i];
+      modalList.appendChild(pickRow(v === 0 ? "Off (disabled)" : v + " / 1000",
+        v === cur, i === weakSel));
+    }
+  }
+
+  function pickWeakThreshold() {
+    var v = weakThresholds[weakSel];
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/config?weak_signal_threshold=" + v, true);
+    x.onload = function () {
+      if (x.status === 200) {
+        daemon.weak_signal_threshold = v;
+        log("weak signal threshold -> " + v);
+        hideModal();
+        mode = "menu";
+        buildMenu();
+      } else {
+        log("weak signal threshold change failed: " + x.status);
+      }
+    };
+    x.send();
+  }
+
   function fetchSignal() {
     var x = new XMLHttpRequest();
     x.open("GET", "/api/signal", true);
@@ -3567,8 +3767,11 @@
     var actcol = el("div", "actcol");
     var a = actionRow("Sample now", "one sweep, ~1 s per mux", sweepNow);
     actcol.appendChild(a);
-    ops.appendChild(actcol);
     acts.push(a);
+    var wt = actionRow("Weak signal threshold", weakThresholdLabel(weakThreshold()), openWeakThresholdPicker);
+    actcol.appendChild(wt);
+    acts.push(wt);
+    ops.appendChild(actcol);
 
     var card = el("div", "card");
     card.appendChild(infoRow("Coverage", withData + " of " + muxes.length + " muxes"));
@@ -3887,6 +4090,7 @@
   }
 
   function openMenu() {
+    weakHide();
     mode = "menu";
     tabIdx = 0;
     menuSel = 0;
@@ -3902,6 +4106,7 @@
   function closeMenu() {
     menuEl.className = "hidden";
     mode = "live";
+    weakRestore();
     log("menu close");
   }
 
@@ -5006,6 +5211,661 @@
     cmdBusy = false;
   }
 
+  /* ---------- INFO / engineering panel (live TV) ------------------------ */
+
+  function infoCall(fn, args) {
+    try {
+      if (!p || !p[fn]) { return null; }
+      return p[fn].apply(p, args || []);
+    } catch (e) { return null; }
+  }
+
+  function infoNowLcn() {
+    if (channels[idx] && channels[idx].lcn) { return channels[idx].lcn; }
+    if (daemon && daemon.viewing_lcn && daemon.viewing_lcn.lcn) { return daemon.viewing_lcn.lcn; }
+    return 0;
+  }
+
+  function infoChannelFor(lcn) {
+    if (channels[idx] && channels[idx].lcn === lcn) { return channels[idx]; }
+    for (var i = 0; i < channels.length; i++) {
+      if (channels[i].lcn === lcn) { return channels[i]; }
+    }
+    if (daemon && daemon.viewing_lcn && daemon.viewing_lcn.lcn === lcn) {
+      return { lcn: lcn, name: daemon.viewing_lcn.name || "", freq: 0 };
+    }
+    if (channels[idx]) { return channels[idx]; }
+    return { lcn: lcn, name: "", freq: 0 };
+  }
+
+  function infoGetJSON(url, cb) {
+    var x = new XMLHttpRequest();
+    x.open("GET", url + (url.indexOf("?") < 0 ? "?" : "&") + "t=" + new Date().getTime(), true);
+    x.timeout = 4000;
+    x.onload = function () {
+      if (x.status !== 200) { cb(null); return; }
+      var d = null;
+      try { d = JSON.parse(x.responseText); } catch (e) { d = null; }
+      cb(d);
+    };
+    x.onerror = x.ontimeout = function () { cb(null); };
+    x.send();
+  }
+
+  function infoBridge() {
+    var b = { video: "", audioN: -1, audioCur: -1, tracks: [], subN: -1,
+      sigS: -1, sigQ: -1, adMode: -1, adCheck: -1, stereo: -1, atype: -1 };
+    var res = infoCall("Ag_video_getResolution", []);
+    if (res !== null) {
+      var raw = String(res);
+      var m = /(\d+)\s*x\s*(\d+)/i.exec(raw);
+      b.video = m ? (m[1] + "\u00d7" + m[2]) : raw;
+    }
+    var n = infoCall("Ag_audio_getNoOfTrack", []);
+    if (n !== null) { b.audioN = num(n); }
+    var cur = infoCall("Ag_audio_getTrack", []);
+    if (cur !== null) { b.audioCur = num(cur); }
+    if (b.audioN > 0) {
+      for (var i = 0; i < b.audioN && i < 8; i++) {
+        var pid = infoCall("Ag_audio_getPIDByIndex", [i]);
+        var lang = infoCall("Ag_audio_getLanguageByIndex", [i]);
+        lang = lang === null ? "" : String(lang);
+        if (lang === "-1" || lang === "undefined") { lang = ""; }
+        b.tracks.push({ pid: pid === null ? -1 : num(pid), lang: lang });
+      }
+    }
+    var st = infoCall("Ag_audio_getStereo", []); if (st !== null) { b.stereo = num(st); }
+    var ty = infoCall("Ag_audio_getType", []); if (ty !== null) { b.atype = num(ty); }
+    var adm = infoCall("Ag_audio_getAudioDescriptionMode", []); if (adm !== null) { b.adMode = num(adm); }
+    var adc = infoCall("Ag_audio_checkAudioDescription", []); if (adc !== null) { b.adCheck = num(adc); }
+    var sn = infoCall("Ag_subtitle_getTotalNumber", []); if (sn !== null) { b.subN = num(sn); }
+    var ss = infoCall("Ag_dvb_getCurrentSignalStrength", [0]); if (ss !== null) { b.sigS = num(ss); }
+    var sq = infoCall("Ag_dvb_getCurrentSignalQuality", [0]); if (sq !== null) { b.sigQ = num(sq); }
+    return b;
+  }
+
+  function infoFreqMHz(freq) {
+    if (!freq) { return "\u2014"; }
+    return (freq / 1000).toFixed(3) + " MHz";
+  }
+
+  function infoTZ() {
+    var off = -new Date().getTimezoneOffset();
+    var sign = off >= 0 ? "+" : "-";
+    off = Math.abs(off);
+    return "UTC" + sign + Math.floor(off / 60) + ":" + p2(off % 60);
+  }
+
+  function infoRemain(sec) {
+    if (sec <= 0) { return "finishing"; }
+    if (sec >= 3600) { return Math.floor(sec / 3600) + "h " + p2(Math.floor((sec % 3600) / 60)) + "m left"; }
+    return Math.max(0, Math.ceil(sec / 60)) + " min left";
+  }
+
+  function infoAge(at) {
+    if (!at) { return ""; }
+    var sec = Math.max(0, Math.floor(Date.now() / 1000) - at);
+    if (sec < 60) { return sec + "s ago"; }
+    if (sec < 3600) { return Math.floor(sec / 60) + "m ago"; }
+    return Math.floor(sec / 3600) + "h " + Math.floor((sec % 3600) / 60) + "m ago";
+  }
+
+  function infoFind(items, lcn) {
+    if (!items) { return null; }
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.lcn === lcn || (it.lcns && it.lcns.indexOf(lcn) >= 0)) { return it; }
+    }
+    return null;
+  }
+
+  function infoLoad() {
+    var seq = ++infoUi.seq;
+    var lcn = infoUi.lcn;
+    var ch = infoChannelFor(lcn);
+    var freq = ch.freq || 0;
+    var bridge = infoBridge();
+    var nowSec = Math.floor(Date.now() / 1000);
+    var st = { lcn: lcn, name: ch.name || "", freq: freq,
+      bridge: bridge, nowDoc: null, gridDoc: null, sigDoc: null };
+    var pending = 3;
+    function step() {
+      pending--;
+      if (seq !== infoUi.seq || !infoUi.open) { return; }
+      if (pending > 0) { return; }
+      var item = infoFind(st.nowDoc && st.nowDoc.items, lcn);
+      var row = null, prog = null;
+      if (st.gridDoc && st.gridDoc.channels) {
+        row = infoFind(st.gridDoc.channels, lcn);
+        if (row && row.programmes) {
+          for (var i = 0; i < row.programmes.length; i++) {
+            var q = row.programmes[i];
+            if (q.start <= nowSec && nowSec < q.stop) { prog = q; break; }
+          }
+          if (!prog && row.programmes.length) {
+            prog = row.programmes[0];
+            for (var j = 0; j < row.programmes.length; j++) {
+              if (row.programmes[j].start <= nowSec) { prog = row.programmes[j]; }
+            }
+          }
+        }
+      }
+      var mux = null, hist = st.sigDoc && st.sigDoc.history ? st.sigDoc.history : [];
+      var range = null, histN = 0;
+      if (st.sigDoc && st.sigDoc.muxes) {
+        for (var k = 0; k < st.sigDoc.muxes.length; k++) {
+          var mm = st.sigDoc.muxes[k];
+          if ((freq && mm.freq === freq) || (!freq && mm.lcns && mm.lcns.indexOf(lcn) >= 0)) {
+            mux = mm;
+            if (!freq) { freq = mm.freq; }
+            break;
+          }
+        }
+      }
+      if (freq) {
+        for (var h = 0; h < hist.length; h++) {
+          if (hist[h].freq !== freq || !hist[h].s) { continue; }
+          histN++;
+          if (!range) { range = { min: hist[h].s, max: hist[h].s }; }
+          else {
+            if (hist[h].s < range.min) { range.min = hist[h].s; }
+            if (hist[h].s > range.max) { range.max = hist[h].s; }
+          }
+        }
+      }
+      var d = {
+        lcn: lcn,
+        name: (item && item.name) || ch.name || "",
+        freq: freq,
+        muxName: mux ? (mux.name || "") : "",
+        muxLock: mux ? mux.lock : null,
+        muxAt: mux ? mux.at : 0,
+        muxStrength: mux ? mux.strength : -1,
+        muxQuality: mux ? mux.quality : -1,
+        range: range, histN: histN,
+        nowTime: nowSec,
+        title: (prog && prog.title) || (item && item.title) || "",
+        desc: (prog && prog.desc) || "",
+        subtitle: (prog && prog.subtitle) || "",
+        episode: (prog && prog.episode) || "",
+        rating: (prog && prog.rating) || "",
+        start: (prog && prog.start) || (item && item.start) || 0,
+        stop: (prog && prog.stop) || (item && item.stop) || 0,
+        next: (item && item.next) || "",
+        nextStart: (item && item.next_start) || 0,
+        source: (item && item.source) || (row && row.source) || "",
+        lcns: (item && item.lcns) || null,
+        bridge: bridge
+      };
+      infoUi.data = d;
+      infoUi.loadedAt = Date.now();
+      renderInfo();
+      log("info: loaded lcn=" + lcn + " title=" + (d.title || "?") + " audio=" + bridge.audioN + " sig=" + bridge.sigS);
+    }
+    infoGetJSON("/api/now", function (d) { st.nowDoc = d; step(); });
+    infoGetJSON("/api/guide/grid?start=" + (nowSec - 1800) + "&end=" + (nowSec + 10800),
+      function (d) { st.gridDoc = d; step(); });
+    infoGetJSON("/api/signal", function (d) { st.sigDoc = d; step(); });
+  }
+
+  /* Verified audio codec IDs from Ag_audio_getType() (decoder codec, not DVB stream_type):
+     1 = MP2, 4 = AAC-LATM (HE-AAC), 5 = Dolby AC-3. Show names only for known types. */
+  function audioTypeLabel(t) {
+    switch (num(t)) {
+      case 1: return "MP2";
+      case 4: return "AAC-LATM";
+      case 5: return "AC-3";
+      default: return "";
+    }
+  }
+
+  function audioTypeFull(t) {
+    t = num(t);
+    if (t < 0) { return "\u2014"; }
+    var n = audioTypeLabel(t);
+    if (!n) { return "Type " + t; }
+    if (t === 4) { return "Type 4 \u00b7 AAC-LATM (HE-AAC)"; }
+    return "Type " + t + " \u00b7 " + n;
+  }
+
+  function infoTechLine(d) {
+    var b = d.bridge || {};
+    var parts = [];
+    if (b.video) { parts.push(b.video); }
+    if (b.audioN > 0) {
+      var lang = "";
+      if (b.audioCur >= 0 && b.tracks && b.tracks[b.audioCur]) { lang = b.tracks[b.audioCur].lang || ""; }
+      var a = b.audioN + " audio track" + (b.audioN === 1 ? "" : "s");
+      var meta = [];
+      if (lang) { meta.push(lang); }
+      var tn = audioTypeLabel(b.atype);
+      if (tn) { meta.push(tn); }
+      if (meta.length) { a += " (" + meta.join(", ") + ")"; }
+      if (b.adCheck > 0) { a += " \u00b7 AD"; }
+      parts.push(a);
+    }
+    var s = b.sigS >= 0 ? b.sigS : b.muxStrength;
+    if (s >= 0) { parts.push("Signal " + Math.round(s / 10) + "%"); }
+    return parts.length ? parts.join("  \u00b7  ") : "Live TV";
+  }
+
+  function infoRow(k, v, cls) {
+    var r = el("div", "ip-row");
+    r.appendChild(el("span", "ip-k", k));
+    r.appendChild(el("span", "ip-v" + (cls ? " " + cls : ""), v));
+    return r;
+  }
+
+  function renderInfo() {
+    if (mode !== "info" && mode !== "pinfo") { return; }
+    if (infoUi.kind === "play") { renderPlayInfo(); return; }
+    var d = infoUi.data;
+    var lcn = d ? d.lcn : infoUi.lcn;
+    var name = d ? d.name : (infoChannelFor(lcn).name || "");
+    var src = d ? d.source : "";
+    $("ip-ch").textContent = "CH " + lcn + (src === "eit" ? " (EIT)" : "") + " \u00b7 " + name;
+    var tag = $("ip-tag");
+    tag.textContent = infoUi.view ? "ENGINEERING" : "INFO";
+    tag.className = "iptag" + (infoUi.view ? " eng" : "");
+    $("ip-clock").textContent = localClock(Math.floor(Date.now() / 1000));
+    $("infop").className = infoUi.view ? "eng" : "";
+    var body = $("ip-body");
+    body.innerHTML = "";
+    var b = d ? (d.bridge || {}) : infoBridge();
+    if (!d) {
+      body.appendChild(el("div", "ip-title", "Loading\u2026"));
+      body.appendChild(el("div", "ip-tech", infoTechLine({ bridge: b })));
+      $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  LIVE";
+      $("ip-hint").textContent = "INFO: engineering  \u00b7  BACK: close";
+      return;
+    }
+    if (!infoUi.view) {
+      var nowSec = Math.floor(Date.now() / 1000);
+      body.appendChild(el("div", "ip-title", d.title || "No programme guide information"));
+      var m = el("div", "ip-meta");
+      if (d.start && d.stop) {
+        m.appendChild(el("b", "", localClock(d.start) + " \u2013 " + localClock(d.stop)));
+        m.appendChild(document.createTextNode("  \u00b7  " + infoRemain(d.stop - nowSec)));
+      }
+      var ep = [d.episode, d.subtitle].filter(Boolean).join(" \u00b7 ");
+      if (ep) { m.appendChild(document.createTextNode("  \u00b7  " + ep)); }
+      if (d.rating) { m.appendChild(document.createTextNode("  \u00b7  " + d.rating)); }
+      body.appendChild(m);
+      if (d.start && d.stop > d.start) {
+        var bar = el("div", "ip-bar");
+        var fill = el("i", "");
+        var pct = Math.max(0, Math.min(100, (nowSec - d.start) / (d.stop - d.start) * 100));
+        fill.style.width = pct.toFixed(1) + "%";
+        bar.appendChild(fill);
+        body.appendChild(bar);
+      }
+      if (d.desc) { body.appendChild(el("div", "ip-desc", d.desc)); }
+      if (d.next) {
+        body.appendChild(el("div", "ip-next", "Next " + (d.nextStart ? localClock(d.nextStart) + " \u00b7 " : "") + d.next));
+      }
+      body.appendChild(el("div", "ip-tech", infoTechLine(d)));
+      $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  LIVE";
+      $("ip-hint").textContent = "INFO: engineering  \u00b7  BACK: close";
+      return;
+    }
+
+    /* Engineering view: three compact columns. */
+    var audioSel = infoUi.audioSel;
+    if (b.audioN > 0) {
+      if (audioSel < 0 || audioSel >= b.audioN) {
+        audioSel = b.audioCur >= 0 ? b.audioCur : 0;
+        infoUi.audioSel = audioSel;
+      }
+    } else {
+      audioSel = -1;
+      infoUi.audioSel = -1;
+    }
+    var eng = el("div", "ip-eng");
+    var c1 = el("div", "ip-ecol"), c2 = el("div", "ip-ecol"), c3 = el("div", "ip-ecol");
+    var gm = (daemon.guide && daemon.guide.mode) ? String(daemon.guide.mode).toUpperCase() : "?";
+    if (d.source === "eit") { gm += " \u2192 EIT fallback"; }
+    var sNow = b.sigS >= 0 ? b.sigS : d.muxStrength;
+    c1.appendChild(el("div", "ip-sec", "Channel"));
+    c1.appendChild(infoRow("LCN", String(d.lcn) + (d.lcns && d.lcns.length > 1 ? "  /  " + d.lcns.join(", ") : ""), "green"));
+    c1.appendChild(infoRow("Mux", (d.muxName ? d.muxName + "  \u00b7  " : "") + infoFreqMHz(d.freq)));
+    c1.appendChild(infoRow("Guide", gm + (daemon.guide && daemon.guide.age_hours ? "  \u00b7  " + daemon.guide.age_hours + "h" : "")));
+    c1.appendChild(el("div", "ip-sec sp", "Signal"));
+    if (sNow >= 0) {
+      c1.appendChild(infoRow("Level", sNow + " / 1000  (" + Math.round(sNow / 10) + "%)", "green"));
+    } else {
+      c1.appendChild(infoRow("Level", "\u2014", "dim"));
+    }
+    c1.appendChild(infoRow("Quality", b.sigQ >= 0 ? String(b.sigQ) : (d.muxQuality >= 0 ? String(d.muxQuality) : "\u2014")));
+    c1.appendChild(infoRow("Lock", d.muxLock === null || d.muxLock === undefined ? "\u2014" : (d.muxLock ? "yes" : "NO")));
+    if (d.muxStrength >= 0) {
+      c1.appendChild(infoRow("Sweep", d.muxStrength + "  \u00b7  " + localClock(d.muxAt || 0) + (d.muxAt ? "  (" + infoAge(d.muxAt) + ")" : "")));
+    } else {
+      c1.appendChild(infoRow("Sweep", "\u2014", "dim"));
+    }
+    if (d.range) {
+      c1.appendChild(infoRow("Range", d.range.min + "\u2013" + d.range.max + "  \u00b7  " + d.histN + " samples", "dim"));
+    }
+
+    c2.appendChild(el("div", "ip-sec", "Streams"));
+    c2.appendChild(infoRow("Video", b.video || "\u2014"));
+    c2.appendChild(infoRow("Audio", b.audioN > 0 ? b.audioN + " track" + (b.audioN === 1 ? "" : "s") + "  \u00b7  current #" + (b.audioCur + 1) : (b.audioN >= 0 ? "none" : "\u2014")));
+    if (b.tracks && b.tracks.length) {
+      for (var ti = 0; ti < b.tracks.length; ti++) {
+        var tr = b.tracks[ti];
+        var isCurTrack = ti === b.audioCur;
+        var isSelTrack = b.audioN > 1 && ti === audioSel;
+        var line = (isCurTrack ? "\u25b6 " : (isSelTrack ? "\u25b8 " : "  ")) + "#" + (ti + 1) + "  " +
+          (tr.lang || "?") + "  \u00b7  PID " + tr.pid;
+        c2.appendChild(el("div", "ip-track" + (isCurTrack ? " cur" : "") + (isSelTrack ? " sel" : ""), line));
+      }
+      if (b.audioN > 1) {
+        c2.appendChild(el("div", "ip-sub ip-audiohint", "UP/DOWN select  \u00b7  OK switch"));
+      }
+    }
+    c2.appendChild(infoRow("Audio AD", b.adCheck > 0 ? "available" + (b.adMode > 0 ? "  \u00b7  mode " + b.adMode : "") : (b.adCheck === 0 ? "none" : "\u2014"),
+      b.adCheck > 0 ? "amber" : "dim"));
+    c2.appendChild(infoRow("Subs", b.subN >= 0 ? b.subN + " DVB track" + (b.subN === 1 ? "" : "s") : "n/a", b.subN >= 0 ? "" : "dim"));
+    c2.appendChild(infoRow("Stereo/type", b.stereo >= 0 || b.atype >= 0
+      ? ((b.stereo >= 0 ? b.stereo : "?") + " / " + audioTypeFull(b.atype))
+      : "\u2014", "dim"));
+
+    c3.appendChild(el("div", "ip-sec", "Programme"));
+    c3.appendChild(infoRow("Title", d.title || "\u2014"));
+    c3.appendChild(infoRow("Time", d.start && d.stop ? localClock(d.start) + " \u2013 " + localClock(d.stop) : "\u2014"));
+    c3.appendChild(infoRow("Left", d.stop ? infoRemain(d.stop - Math.floor(Date.now() / 1000)) : "\u2014"));
+    var ep2 = [d.episode, d.subtitle, d.rating].filter(Boolean).join(" \u00b7 ");
+    c3.appendChild(infoRow("Details", ep2 || "\u2014", ep2 ? "" : "dim"));
+    c3.appendChild(infoRow("Next", d.nextStart ? localClock(d.nextStart) + "  " + (d.next || "") : (d.next || "\u2014"), d.next ? "" : "dim"));
+    c3.appendChild(el("div", "ip-sec sp", "Timing / system"));
+    c3.appendChild(infoRow("Clock", localDateLabel(Math.floor(Date.now() / 1000)) + "  " + localClock(Math.floor(Date.now() / 1000)) + "  " + infoTZ(), "green"));
+    c3.appendChild(infoRow("HDFR", (daemon.version || "?") + "  \u00b7  " + (daemon.engine || "?")));
+    c3.appendChild(infoRow("Tuners", (daemon.tuner_count || "?") + " max  \u00b7  live tuner 1", "dim"));
+
+    eng.appendChild(c1); eng.appendChild(c2); eng.appendChild(c3);
+    body.appendChild(eng);
+    var foot = "HDFR " + (daemon.version || "") + "  \u00b7  " + infoTZ();
+    if (infoUi.note) { foot = infoUi.note + "  \u00b7  " + foot; }
+    $("ip-foot").textContent = foot;
+    $("ip-hint").textContent = b.audioN > 1
+      ? "UP/DOWN: audio  \u00b7  OK: switch  \u00b7  INFO: info view  \u00b7  BACK: close"
+      : "INFO: info view  \u00b7  BACK: close";
+  }
+
+  function infoApplyAudio(idx) {
+    var b = infoUi.data && infoUi.data.bridge;
+    if (!b || b.audioN <= 1 || idx < 0 || idx >= b.audioN) { return; }
+    var r = infoCall("Ag_audio_setTrackByIndex", [idx]);
+    var cur = infoCall("Ag_audio_getTrack", []);
+    cur = cur === null ? -1 : num(cur);
+    if (cur !== idx) {
+      log("info: audio switch failed idx=" + idx + " set=" + r + " cur=" + cur);
+      infoUi.note = "Audio switch failed";
+      renderInfo();
+      return;
+    }
+    infoUi.data.bridge = infoBridge();
+    var nb = infoUi.data.bridge;
+    var tr = (nb.tracks && nb.tracks[idx]) ? nb.tracks[idx] : null;
+    infoUi.note = "Audio track #" + (idx + 1) + (tr && tr.pid >= 0 ? " \u00b7 PID " + tr.pid : "");
+    infoUi.audioSel = idx;
+    log("info: audio track -> #" + (idx + 1) + " (set=" + r + " cur=" + cur + ")");
+    renderInfo();
+    infoArmTimer();
+  }
+
+  /* ---------- Info over recording playback ------------------------------ */
+
+  function playInfoStreamParts(st) {
+    if (!st || !st.length) { return []; }
+    var v = [], a = [], s = [];
+    for (var i = 0; i < st.length; i++) {
+      var x = st[i];
+      if (x.kind === "video") { v.push(x.codec); }
+      else if (x.kind === "audio") { a.push(x.codec); }
+      else if (x.kind === "subtitle") { s.push(x.codec + (x.page ? " " + x.page : "")); }
+    }
+    var parts = [];
+    if (v.length) { parts.push(v.join(" + ")); }
+    if (a.length) { parts.push(a.join(" + ")); }
+    if (s.length) { parts.push(s.join(" + ")); }
+    return parts;
+  }
+
+  function playAvgBitrate(size, dur) {
+    if (!size || !dur || dur <= 0) { return ""; }
+    var mbps = (size * 8) / dur / 1000000;
+    return (mbps >= 10 ? mbps.toFixed(0) : mbps.toFixed(1)) + " Mb/s avg";
+  }
+
+  function renderPlayInfo() {
+    var r = infoUi.rec || {};
+    var lcn = r.lcn || pb.lcn || 0;
+    var name = r.channel || pb.channel || "";
+    var title = r.title || pb.title || "Recording";
+    var pos = num(pbDisplayPos());
+    var total = pb.total > 0 ? pb.total : num(r.duration);
+    var left = Math.max(0, total - pos);
+    var paused = (pb.mode === "paused");
+    var stT = r.started_at || r.start || 0;
+    var enT = r.end || r.stop || 0;
+    $("ip-ch").textContent = "RECORDING" + (lcn ? "  ·  CH " + lcn + (name ? " \u00b7 " + name : "") : (name ? "  ·  " + name : "")) + (paused ? "  ·  PAUSED" : "");
+    var tag = $("ip-tag");
+    tag.textContent = infoUi.view ? "ENGINEERING" : "INFO";
+    tag.className = "iptag" + (infoUi.view ? " eng" : "");
+    $("ip-clock").textContent = localClock(Math.floor(Date.now() / 1000));
+    $("infop").className = infoUi.view ? "eng" : "";
+    var body = $("ip-body");
+    body.innerHTML = "";
+    var size = num(infoUi.rec && infoUi.rec.size ? infoUi.rec.size : 0);
+    var sparts = playInfoStreamParts(infoUi.streams);
+    var bitrate = playAvgBitrate(size, total);
+
+    if (!infoUi.view) {
+      body.appendChild(el("div", "ip-title", title));
+      var m = el("div", "ip-meta");
+      if (stT) {
+        m.appendChild(el("b", "", localDateLabel(stT) + (enT ? " \u00b7 " + localClock(stT) + " \u2013 " + localClock(enT) : " \u00b7 " + localClock(stT))));
+        m.appendChild(document.createTextNode("  \u00b7  "));
+      }
+      if (paused) {
+        m.appendChild(el("b", "ip-paused", "Paused"));
+        m.appendChild(document.createTextNode(" " + pbFmt(pos) + (total > 0 ? " / " + pbFmt(total) : "")));
+      } else {
+        m.appendChild(document.createTextNode("Playing " + pbFmt(pos) + (total > 0 ? " / " + pbFmt(total) : "")));
+      }
+      if (total > 0) {
+        m.appendChild(document.createTextNode("  \u00b7  " + (left > 0 ? pbFmt(left) + " left" : "at end")));
+        var ends = pbEndsAt(pos);
+        if (ends && !paused) { m.appendChild(document.createTextNode("  \u00b7  Ends " + localClock(ends))); }
+      }
+      body.appendChild(m);
+      if (total > 0) {
+        var bar = el("div", "ip-bar");
+        var fill = el("i", "");
+        fill.style.width = Math.max(0, Math.min(100, (pos / total) * 100)).toFixed(1) + "%";
+        bar.appendChild(fill);
+        body.appendChild(bar);
+      }
+      body.appendChild(el("div", "ip-desc", r.desc || "No description saved for this recording."));
+      if (r.file) { body.appendChild(el("div", "ip-next", "File  " + r.file)); }
+      var tech = [];
+      if (sparts.length) { tech.push(sparts.join("  \u00b7  ")); }
+      if (size) { tech.push(recSize(size)); }
+      if (bitrate) { tech.push(bitrate); }
+      if (!tech.length) { tech.push("Saved recording"); }
+      body.appendChild(el("div", "ip-tech", tech.join("  \u00b7  ")));
+      $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  PLAYBACK";
+      $("ip-hint").textContent = "INFO: engineering  \u00b7  " + (paused ? "PLAY: resume  \u00b7  BACK: hide" : "BACK: close");
+      return;
+    }
+
+    var eng = el("div", "ip-eng");
+    var c1 = el("div", "ip-ecol"), c2 = el("div", "ip-ecol"), c3 = el("div", "ip-ecol");
+    c1.appendChild(el("div", "ip-sec", "Recording"));
+    c1.appendChild(infoRow("Channel", (lcn ? "CH " + lcn : "\u2014") + (name ? "  \u00b7  " + name : ""), "green"));
+    c1.appendChild(infoRow("Status", (r.status || "playing").toUpperCase() + (r.watched ? "  \u00b7  watched" : "")));
+    if (stT) { c1.appendChild(infoRow("Started", localDateLabel(stT) + "  " + localClock(stT))); }
+    if (enT) { c1.appendChild(infoRow("Ended", localClock(enT))); }
+    if (total > 0) { c1.appendChild(infoRow("Duration", pbFmt(total))); }
+    if (size) { c1.appendChild(infoRow("File size", recSize(size))); }
+    if (bitrate) { c1.appendChild(infoRow("Average", bitrate)); }
+    if (r.id) { c1.appendChild(infoRow("ID", r.id, "dim")); }
+    if (r.file) { c1.appendChild(infoRow("File", r.file, "dim")); }
+
+    c2.appendChild(el("div", "ip-sec", "Streams"));
+    if (infoUi.streamErr) {
+      c2.appendChild(infoRow("Scan", infoUi.streamErr, "amber"));
+    } else if (!infoUi.streams) {
+      c2.appendChild(infoRow("Scan", "reading file\u2026", "dim"));
+    } else if (!infoUi.streams.length) {
+      c2.appendChild(infoRow("Streams", "none found", "dim"));
+    } else {
+      var vn = 0, an = 0, sn = 0, on = 0;
+      for (var i = 0; i < infoUi.streams.length; i++) {
+        var st = infoUi.streams[i];
+        var lbl = "OTHER";
+        if (st.kind === "video") { lbl = vn ? "VIDEO " + (vn + 1) : "VIDEO"; vn++; }
+        else if (st.kind === "audio") { lbl = "AUDIO " + (an + 1); an++; }
+        else if (st.kind === "subtitle") { lbl = sn ? "SUBS " + (sn + 1) : "SUBS"; sn++; }
+        else { lbl = "DATA " + (on + 1); on++; }
+        var val = (st.codec || "?") + (st.language ? "  \u00b7  " + st.language : "") +
+          (st.page ? "  " + st.page : "") + "  \u00b7  PID " + (st.hex || st.pid) +
+          (st.stream_type ? "  \u00b7  st " + st.stream_type : "");
+        c2.appendChild(infoRow(lbl, val));
+      }
+      c2.appendChild(el("div", "ip-sub", infoUi.streams.length + " streams  \u00b7  MPEG-TS"));
+    }
+
+    c3.appendChild(el("div", "ip-sec", "Playback / system"));
+    c3.appendChild(infoRow("State", paused ? "PAUSED" : "PLAYING", paused ? "amber" : "green"));
+    c3.appendChild(infoRow("Position", pbFmt(pos) + (total > 0 ? " / " + pbFmt(total) : "")));
+    if (total > 0) { c3.appendChild(infoRow("Left", left > 0 ? pbFmt(left) : "at end")); }
+    var ends2 = pbEndsAt(pos);
+    if (ends2) { c3.appendChild(infoRow("Ends", paused ? "paused at " + localClock(pb.pausedAt || 0) : localClock(ends2))); }
+    c3.appendChild(infoRow("Clock", localDateLabel(Math.floor(Date.now() / 1000)) + "  " + localClock(Math.floor(Date.now() / 1000)) + "  " + infoTZ(), "green"));
+    c3.appendChild(infoRow("HDFR", (daemon.version || "?") + "  \u00b7  " + (daemon.engine || "?")));
+    c3.appendChild(infoRow("Source", "saved recording (local)", "dim"));
+    eng.appendChild(c1); eng.appendChild(c2); eng.appendChild(c3);
+    body.appendChild(eng);
+    $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  " + infoTZ();
+    $("ip-hint").textContent = "INFO: info view  \u00b7  " + (paused ? "PLAY: resume  \u00b7  BACK: hide" : "BACK: close");
+  }
+
+  function openPlayInfo() {
+    if (mode !== "play" || !pb.active || !pb.id) { return; }
+    hideOsd(); hideMsg(); hideTsOsd();
+    infoUi.open = true;
+    infoUi.kind = "play";
+    infoUi.view = 0;
+    infoUi.note = "";
+    infoUi.lcn = pb.lcn || 0;
+    infoUi.data = null;
+    infoUi.rec = null;
+    for (var ci = 0; ci < recUi.items.length; ci++) {
+      if (recUi.items[ci].id === pb.id) { infoUi.rec = recUi.items[ci]; break; }
+    }
+    infoUi.streams = null;
+    infoUi.streamErr = "";
+    infoUi.playId = pb.id;
+    infoUi.pausedWas = false;
+    infoUi.seq++;
+    var seq = infoUi.seq;
+    mode = "pinfo";
+    $("infop").className = "";
+    renderInfo();
+    infoArmTimer();
+    infoStartTick();
+    log("pinfo: open id=" + pb.id + " title=" + JSON.stringify(pb.title || ""));
+    var pending = 2;
+    function step() {
+      pending--;
+      if (seq !== infoUi.seq || !infoUi.open || mode !== "pinfo") { return; }
+      if (pending > 0) { return; }
+      renderInfo();
+      log("pinfo: loaded id=" + infoUi.playId + " streams=" + (infoUi.streams ? infoUi.streams.length : 0) + (infoUi.streamErr ? " err=" + infoUi.streamErr : ""));
+    }
+    infoGetJSON("/api/recordings", function (d) {
+      if (d && d.recordings) {
+        for (var i = 0; i < d.recordings.length; i++) {
+          if (d.recordings[i].id === pb.id) { infoUi.rec = d.recordings[i]; break; }
+        }
+      }
+      step();
+    });
+    infoGetJSON("/api/recording/info?id=" + encodeURIComponent(pb.id), function (d) {
+      if (d) {
+        if (d.streams) { infoUi.streams = d.streams; }
+        if (d.error) { infoUi.streamErr = d.error; }
+        if (!d.streams && !d.error) { infoUi.streamErr = "no stream data"; }
+      } else {
+        infoUi.streamErr = "probe unavailable";
+      }
+      step();
+    });
+  }
+
+  function infoArmTimer() {
+    if (infoUi.timer) { clearTimeout(infoUi.timer); infoUi.timer = null; }
+    if (mode === "pinfo" && pb.mode === "paused") { return; } /* pause window stays until hidden/resumed */
+    var ms = infoUi.view ? 60000 : 20000;
+    infoUi.timer = setTimeout(function () {
+      if (mode === "info" || mode === "pinfo") { closeInfo(); }
+    }, ms);
+  }
+
+  function infoStartTick() {
+    if (infoUi.tick) { clearInterval(infoUi.tick); }
+    infoUi.tick = setInterval(function () {
+      if (mode !== "info" && mode !== "pinfo") { return; }
+      if (mode === "pinfo" && infoUi.kind === "play" && infoUi.view === 0) {
+        renderPlayInfo();
+        return;
+      }
+      var clock = $("ip-clock");
+      if (clock) { clock.textContent = localClock(Math.floor(Date.now() / 1000)); }
+    }, 1000);
+  }
+
+  function openInfo() {
+    if (mode !== "live") { return; }
+    if (weakSig.active) { weakRestore(); log("info: blocked (weak signal)"); return; }
+    if (tunePending) { log("info: deferred (tuning)"); return; }
+    hideOsd(); hideMsg(); clearDigits();
+    infoUi.pausedWas = (ts.mode === "paused");
+    if (infoUi.pausedWas) { hideTsOsd(); }
+    infoUi.open = true;
+    infoUi.kind = "live";
+    infoUi.view = 0;
+    infoUi.audioSel = -1;
+    infoUi.note = "";
+    infoUi.rec = null; infoUi.streams = null; infoUi.streamErr = ""; infoUi.playId = "";
+    infoUi.lcn = infoNowLcn();
+    infoUi.data = null;
+    infoUi.loadedAt = 0;
+    mode = "info";
+    $("infop").className = "";
+    renderInfo();
+    infoArmTimer();
+    infoStartTick();
+    log("info: open lcn=" + infoUi.lcn);
+    infoLoad();
+  }
+
+  function closeInfo() {
+    if (!infoUi.open && mode !== "info") { return; }
+    if (infoUi.timer) { clearTimeout(infoUi.timer); infoUi.timer = null; }
+    if (infoUi.tick) { clearInterval(infoUi.tick); infoUi.tick = null; }
+    infoUi.open = false;
+    infoUi.seq++;
+    $("infop").className = "hidden";
+    if (mode === "info") { mode = "live"; }
+    else if (mode === "pinfo") { mode = "play"; }
+    if (infoUi.kind === "play") { infoUi.rec = null; infoUi.streams = null; infoUi.streamErr = ""; }
+    if (infoUi.pausedWas && ts.mode === "paused") { showTsOsd(); }
+    infoUi.pausedWas = false;
+    log("info: close");
+  }
+
   /* ---------- keys ----------------------------------------------------- */
 
   /* Support hook: lets a remote session read the page's state without a console
@@ -5068,6 +5928,26 @@
     cp: function () {
       var it = cpItemAt(0);
       return { mode: mode, idx: cp.idx, lcn: cpDisplayLcn(it), title: it ? (it.title || "") : "", next: it ? (it.next || "") : "", n: cp.items.length };
+    },
+    info: function () {
+      var d = infoUi.data || {};
+      var b = d.bridge || {};
+      var body = document.getElementById("ip-body");
+      return { mode: mode, open: infoUi.open, view: infoUi.view, kind: infoUi.kind, lcn: infoUi.lcn,
+        playId: infoUi.playId, recTitle: infoUi.rec ? (infoUi.rec.title || "") : "", recFile: infoUi.rec ? (infoUi.rec.file || "") : "",
+        streams: infoUi.streams ? infoUi.streams.length : -1, streamErr: infoUi.streamErr,
+        title: d.title || "", source: d.source || "", start: d.start || 0, stop: d.stop || 0,
+        next: d.next || "", video: b.video || "", audioN: b.audioN === undefined ? -1 : b.audioN,
+        tracks: b.tracks || [], sigS: b.sigS === undefined ? -1 : b.sigS, sigQ: b.sigQ === undefined ? -1 : b.sigQ,
+        loaded: !!infoUi.data, audioSel: infoUi.audioSel, note: infoUi.note,
+        text: body ? body.textContent.slice(0, 500) : "" };
+    },
+    weak: function () {
+      var w = document.getElementById("weak");
+      return { active: weakSig.active, mode: mode, lcn: weakSig.lcn, name: weakSig.name,
+        strength: weakSig.strength, quality: weakSig.quality, threshold: weakSig.threshold,
+        visible: w ? w.className !== "hidden" : false,
+        text: w ? w.textContent.slice(0, 300) : "", lastLcn: lastLcn };
     }
   };
 
@@ -5096,13 +5976,90 @@
       return;
     }
     if (mode === "pvrwipe") { return; }
-    if (mode === "play") {
-      if (pb.restoring || pb.starting) { return; }
+    if (mode === "weak") {
+      if (kc >= 48 && kc <= 57) {
+        weakSig.active = false; weakHide(); mode = "live";
+        addDigit(kc - 48); return;
+      }
+      if (kc === K.OK) { tune(weakSig.lcn, "retry"); return; }
+      if (kc === K.BACK || kc === K.EXIT) {
+        if (lastLcn) { tune(lastLcn, "back"); }
+        return;
+      }
+      if (kc === K.CHUP) { step(1); return; }
+      if (kc === K.CHDOWN) { step(-1); return; }
+      if (kc === K.MENU) { weakSuspend(); openMenu(); return; }
+      if (kc === K.GUIDE) { weakSuspend(); openGuide(); return; }
+      if (kc === K.APPS) { weakSuspend(); openRecs(); return; }
+      if (kc === K.INFO) { log("weak: info disabled"); return; }
+      return;
+    }
+    if (mode === "info") {
+      if (kc === K.INFO) {
+        infoUi.view = infoUi.view ? 0 : 1;
+        infoUi.note = "";
+        if (infoUi.view) {
+          var ib = infoUi.data && infoUi.data.bridge;
+          infoUi.audioSel = ib && ib.audioCur >= 0 ? ib.audioCur : 0;
+        }
+        renderInfo();
+        infoArmTimer();
+        log("info: view=" + infoUi.view);
+        return;
+      }
+      if (infoUi.view && (kc === K.UP || kc === K.DOWN)) {
+        var ab = infoUi.data && infoUi.data.bridge;
+        var an = ab ? ab.audioN : -1;
+        if (an > 1) {
+          if (infoUi.audioSel < 0 || infoUi.audioSel >= an) {
+            infoUi.audioSel = ab.audioCur >= 0 ? ab.audioCur : 0;
+          }
+          infoUi.audioSel = (infoUi.audioSel + (kc === K.UP ? -1 : 1) + an) % an;
+          infoUi.note = "";
+          renderInfo();
+          infoArmTimer();
+          log("info: audio sel #" + (infoUi.audioSel + 1));
+        }
+        return;
+      }
+      if (infoUi.view && kc === K.OK) {
+        infoApplyAudio(infoUi.audioSel);
+        return;
+      }
+      if (kc === K.BACK || kc === K.EXIT) { closeInfo(); return; }
+      if (kc === K.MENU) { closeInfo(); openMenu(); return; }
+      if (kc === K.GUIDE) { closeInfo(); openGuide(); return; }
+      if (kc === K.APPS) { closeInfo(); openRecs(); return; }
+      return;
+    }
+    if (mode === "pinfo") {
+      if (kc === K.INFO) {
+        infoUi.view = infoUi.view ? 0 : 1;
+        renderPlayInfo();
+        infoArmTimer();
+        log("pinfo: view=" + infoUi.view);
+        return;
+      }
+      if (kc === K.BACK || kc === K.EXIT) { closeInfo(); return; }
       if (kc === K.PLAY) { pbTogglePause(); return; }
       if (kc === K.LEFT) { pbSeekBy(-30); return; }
       if (kc === K.RIGHT) { pbSeekBy(30); return; }
-      if (kc === K.STOP || kc === K.BACK || kc === K.EXIT) { finishPlayback("key"); return; }
-      if (kc === K.MENU) { finishPlayback("menu", true); return; }
+      if (kc === K.STOP) { closeInfo(); finishPlayback("key"); return; }
+      if (kc === K.MENU) { closeInfo(); finishPlayback("menu", "menu"); return; }
+      return;
+    }
+    if (mode === "play") {
+      if (pb.restoring || pb.starting) { return; }
+      if (kc === K.INFO) { openPlayInfo(); return; }
+      if (kc === K.PLAY) { pbTogglePause(); return; }
+      if (kc === K.LEFT) { pbSeekBy(-30); return; }
+      if (kc === K.RIGHT) { pbSeekBy(30); return; }
+      if (kc === K.STOP) { finishPlayback("key"); return; }
+      if (kc === K.BACK || kc === K.EXIT) {
+        if (pb.mode === "paused") { hideTsOsd(); log("play: back while paused (window stays hidden)"); return; }
+        finishPlayback("key"); return;
+      }
+      if (kc === K.MENU) { finishPlayback("menu", "menu"); return; }
       return;
     }
     if (mode === "rconfirm") {
@@ -5333,6 +6290,14 @@
       return;
     }
 
+    if (mode === "weaksig") {
+      if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { hideModal(); mode = "menu"; buildMenu(); return; }
+      if (kc === K.UP || kc === K.CHUP) { weakSel = (weakSel - 1 + weakThresholds.length) % weakThresholds.length; renderWeakThreshold(); return; }
+      if (kc === K.DOWN || kc === K.CHDOWN) { weakSel = (weakSel + 1) % weakThresholds.length; renderWeakThreshold(); return; }
+      if (kc === K.OK) { pickWeakThreshold(); return; }
+      return;
+    }
+
     if (mode === "recpre" || mode === "recpost") {
       if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { hideModal(); mode = "menu"; buildMenu(); return; }
       if (kc === K.UP || kc === K.CHUP) { padSel = (padSel - 1 + recPads.length) % recPads.length; renderPad(); return; }
@@ -5369,6 +6334,7 @@
     if (kc === K.REC) { liveRecKey(); return; }
     if (kc === K.APPS) { openRecs(); return; }
     if (kc === K.GUIDE) { clearDigits(); hideOsd(); openGuide(); return; }
+    if (kc === K.INFO) { clearDigits(); hideOsd(); openInfo(); return; }
     if (kc === K.MENU) {
       if (digits) { commitDigits(); return; }
       openMenu();
@@ -5437,6 +6403,7 @@
       if (mode === "limit") { renderLimit(); }
       if (mode === "tslen") { renderTsLen(); }
       if (mode === "recpre" || mode === "recpost") { renderPad(); }
+      if (mode === "weaksig") { renderWeakThreshold(); }
     };
     x.send();
   }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>HDFetchRun</title>
-<link rel="stylesheet" href="/ui.css?v=42">
+<link rel="stylesheet" href="/ui.css?v=49">
 </head>
 <body>
 <!-- The page is deliberately transparent when idle: the video plane is
@@ -92,6 +92,28 @@
   </div>
 </div>
 
+<div id="weak" class="hidden">
+  <div class="wk-card">
+    <div class="wk-title">Signal too weak to watch</div>
+    <div class="wk-ch" id="wk-ch"></div>
+    <div class="wk-detail" id="wk-detail"></div>
+    <div class="wk-hint" id="wk-hint"></div>
+  </div>
+</div>
+
+<div id="infop" class="hidden">
+  <div class="iphead">
+    <div class="ipch" id="ip-ch"></div>
+    <div class="iptag" id="ip-tag">INFO</div>
+    <div class="ipclock" id="ip-clock"></div>
+  </div>
+  <div class="ipbody" id="ip-body"></div>
+  <div class="ipfoot">
+    <span class="ipfoot-l" id="ip-foot"></span>
+    <span class="iphint" id="ip-hint"></span>
+  </div>
+</div>
+
 <div id="menu" class="hidden">
   <div class="mh">
     <div class="brand">HDFetchRun</div>
@@ -116,6 +138,6 @@
 
 <div id="msg" class="hidden"></div>
 
-<script src="/app.js?v=42"></script>
+<script src="/app.js?v=49"></script>
 </body>
 </html>

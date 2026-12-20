@@ -885,7 +885,7 @@ html, body {
   -webkit-justify-content: center; justify-content: center;
 }
 #rdetail .rdcard {
-  width: 780px; max-height: 640px;
+  width: 920px; max-height: 640px;
   display: -webkit-box; display: -webkit-flex; display: flex;
   -webkit-align-items: flex-start; align-items: flex-start;
   background: #0c1116; border: 1px solid #2b3b4a; border-radius: 14px;
@@ -979,3 +979,269 @@ html, body {
 #recs .snextcov .rginit { font-size: 28px; font-weight: 800; color: #2c465a; }
 #recs .snextttl { padding: 4px 8px 0 8px; font-size: 13px; font-weight: 700; color: #f2f6fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #recs .snextmeta { padding: 1px 8px 0 8px; font-size: 10.5px; color: #8fa2b2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- INFO / engineering panel over live TV ----------------------- */
+
+#infop {
+  position: fixed;
+  left: 34px; right: 34px; bottom: 32px;
+  z-index: 12;
+  background: rgba(5, 9, 13, 0.94);
+  border: 1px solid #263140;
+  border-left: 4px solid #57d9a3;
+  border-radius: 14px;
+  padding: 13px 22px 10px 22px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+  color: #eaf2f8;
+}
+#infop .iphead {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: baseline; align-items: baseline;
+  border-bottom: 1px solid rgba(87, 217, 163, 0.28);
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+}
+#infop .ipch {
+  font-family: Menlo, Consolas, monospace;
+  font-size: 14px;
+  font-weight: 700;
+  color: #57d9a3;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#infop .iptag {
+  margin-left: 12px;
+  padding: 3px 8px;
+  border: 1px solid rgba(87, 217, 163, 0.4);
+  border-radius: 4px;
+  background: rgba(87, 217, 163, 0.08);
+  color: #57d9a3;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+#infop .iptag.eng {
+  color: #ffcf6b;
+  border-color: rgba(255, 207, 107, 0.42);
+  background: rgba(255, 207, 107, 0.08);
+}
+#infop .ipclock {
+  margin-left: auto;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 20px;
+  font-weight: 700;
+  color: #ffffff;
+}
+#infop .ipfoot {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-justify-content: space-between; justify-content: space-between;
+  border-top: 1px solid #1d2834;
+  margin-top: 9px;
+  padding-top: 7px;
+  font-size: 12px;
+  color: #8d9aa7;
+}
+#infop .ipfoot-l {
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: #7f92a3;
+}
+#infop .iphint { white-space: nowrap; }
+
+#infop .ip-title {
+  font-size: 27px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#infop .ip-meta {
+  margin-top: 5px;
+  font-size: 14px;
+  color: #b9c6d2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#infop .ip-meta b { color: #ffffff; font-weight: 650; }
+#infop .ip-meta b.ip-paused { color: #ffcf6b; letter-spacing: 1px; text-transform: uppercase; }
+#infop .ip-bar {
+  height: 5px;
+  margin-top: 8px;
+  border-radius: 3px;
+  background: #16222d;
+  overflow: hidden;
+}
+#infop .ip-bar i {
+  display: block;
+  height: 5px;
+  width: 0;
+  border-radius: 3px;
+  background: #57d9a3;
+}
+#infop .ip-desc {
+  margin-top: 9px;
+  max-height: 39px;
+  overflow: hidden;
+  font-size: 14.5px;
+  line-height: 1.35;
+  color: #cbd6e0;
+}
+#infop .ip-next {
+  margin-top: 6px;
+  font-size: 13px;
+  color: #9fb0be;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#infop .ip-tech {
+  margin-top: 9px;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  color: #57d9a3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#infop.eng { padding-bottom: 8px; }
+#infop .ip-eng {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: stretch; align-items: stretch;
+}
+#infop .ip-ecol {
+  -webkit-flex: 1 1 0; flex: 1 1 0;
+  min-width: 0;
+  padding-right: 18px;
+}
+#infop .ip-ecol + .ip-ecol {
+  border-left: 1px solid #1d2834;
+  padding-left: 18px;
+}
+#infop .ip-sec {
+  margin: 0 0 4px 0;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #57d9a3;
+  text-transform: uppercase;
+}
+#infop .ip-sec.sp { margin-top: 9px; }
+#infop .ip-row {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+#infop .ip-k {
+  -webkit-flex: none; flex: none;
+  width: 72px;
+  color: #7f92a3;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  padding-top: 1px;
+  text-transform: uppercase;
+}
+#infop .ip-v {
+  -webkit-flex: 1 1 auto; flex: 1 1 auto;
+  min-width: 0;
+  color: #edf5fb;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#infop .ip-v.green { color: #57d9a3; }
+#infop .ip-v.dim { color: #9fb0be; }
+#infop .ip-v.amber { color: #ffcf6b; }
+#infop .ip-sub {
+  margin: 1px 0 5px 0;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #8d9aa7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#infop .ip-track {
+  margin-left: 72px;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #cbd6e0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#infop .ip-track.cur { color: #57d9a3; }
+#infop .ip-track.sel {
+  background: rgba(255, 207, 107, 0.14);
+  color: #ffffff;
+  border-radius: 3px;
+}
+#infop .ip-track.cur.sel {
+  background: rgba(87, 217, 163, 0.17);
+  color: #57d9a3;
+}
+#infop .ip-audiohint {
+  margin-left: 72px;
+  color: #7f92a3;
+  font-size: 10px;
+}
+
+/* ---------- weak-signal guard message ---------------------------------- */
+
+#weak {
+  position: fixed;
+  left: 0; right: 0;
+  top: 34%;
+  z-index: 14;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-justify-content: center; justify-content: center;
+  pointer-events: none;
+}
+#weak .wk-card {
+  min-width: 560px;
+  max-width: 900px;
+  background: rgba(8, 10, 13, 0.96);
+  border: 1px solid #263140;
+  border-left: 4px solid #ff6b6b;
+  border-radius: 14px;
+  padding: 20px 26px 18px 26px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+  color: #eaf2f8;
+  text-align: left;
+}
+#weak .wk-title {
+  font-size: 26px;
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1.2;
+}
+#weak .wk-ch {
+  margin-top: 9px;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 15px;
+  font-weight: 700;
+  color: #57d9a3;
+}
+#weak .wk-detail {
+  margin-top: 7px;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 13.5px;
+  color: #ffcf6b;
+}
+#weak .wk-hint {
+  margin-top: 12px;
+  padding-top: 9px;
+  border-top: 1px solid #1d2834;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: #9fb0be;
+}

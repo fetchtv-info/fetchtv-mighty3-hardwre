@@ -262,48 +262,49 @@ func serveHTTP(root string) error {
 		}
 		pending, last := cmds.snapshot()
 		state := map[string]any{
-			"version":          version,
-			"phase":            6,
-			"ip":               ip,
-			"http_port":        cur.HTTPPort,
-			"friendly_name":    cur.FriendlyName,
-			"device_id":        cur.DeviceID,
-			"debug":            cur.Debug,
-			"uptime_s":         int(time.Since(started).Seconds()),
-			"cmds_pending":     pending,
-			"last_report":      last,
-			"boot_count":       bootCount(),
-			"streams":          hd.activeStreams(),
-			"slots":            hd.slotsInfo(),
-			"tuner_warning":    hd.tunerWarningText(),
-			"viewing_lcn":      hd.viewingInfo(),
-			"log_bytes":        dirBytes(filepath.Join(root, "logs")),
-			"max_stream_h":     cur.MaxStreamHours,
-			"ts_buffer_min":    cur.TSBufferMin,
-			"rec_pre_pad_min":  cur.RecPrePadMin,
-			"rec_post_pad_min": cur.RecPostPadMin,
-			"rec_sort":         cur.RecSort,
-			"rec_group":        cur.RecGroup,
-			"rec_view":         cur.RecView,
-			"rec_filter":       cur.RecFilter,
-			"sched_sort":       cur.SchedSort,
-			"sched_view":       cur.SchedView,
-			"sched_filter":     cur.SchedFilter,
-			"rec_min_free_gb":  cur.RecMinFreeGB,
-			"pvr_free_gb":      pvrFreeGB(),
-			"pvr_low":          pvrLow(cur.MinFreeGB),
-			"config_error":     hd.cfgError(),
-			"aliases":          hd.aliasInfo(),
-			"unrecordable":     hd.audio.list(),
-			"engine":           engineName(cur.StreamSource),
-			"tuner_count":      tunerCount,
-			"channels_total":   len(hd.channelList()),
-			"channels_enabled": len(hd.streamableChannels()),
-			"network":          networkState("eth0"),
-			"pump":             hd.pumpInfo(),
-			"learn":            hd.learnSnapshot(),
-			"guide":            hd.guideStatus(),
-			"recorder_streams": hd.recorderStreams(),
+			"version":               version,
+			"phase":                 6,
+			"ip":                    ip,
+			"http_port":             cur.HTTPPort,
+			"friendly_name":         cur.FriendlyName,
+			"device_id":             cur.DeviceID,
+			"debug":                 cur.Debug,
+			"uptime_s":              int(time.Since(started).Seconds()),
+			"cmds_pending":          pending,
+			"last_report":           last,
+			"boot_count":            bootCount(),
+			"streams":               hd.activeStreams(),
+			"slots":                 hd.slotsInfo(),
+			"tuner_warning":         hd.tunerWarningText(),
+			"viewing_lcn":           hd.viewingInfo(),
+			"log_bytes":             dirBytes(filepath.Join(root, "logs")),
+			"max_stream_h":          cur.MaxStreamHours,
+			"ts_buffer_min":         cur.TSBufferMin,
+			"rec_pre_pad_min":       cur.RecPrePadMin,
+			"rec_post_pad_min":      cur.RecPostPadMin,
+			"rec_sort":              cur.RecSort,
+			"rec_group":             cur.RecGroup,
+			"rec_view":              cur.RecView,
+			"rec_filter":            cur.RecFilter,
+			"sched_sort":            cur.SchedSort,
+			"sched_view":            cur.SchedView,
+			"sched_filter":          cur.SchedFilter,
+			"rec_min_free_gb":       cur.RecMinFreeGB,
+			"weak_signal_threshold": cur.WeakSignalThreshold,
+			"pvr_free_gb":           pvrFreeGB(),
+			"pvr_low":               pvrLow(cur.MinFreeGB),
+			"config_error":          hd.cfgError(),
+			"aliases":               hd.aliasInfo(),
+			"unrecordable":          hd.audio.list(),
+			"engine":                engineName(cur.StreamSource),
+			"tuner_count":           tunerCount,
+			"channels_total":        len(hd.channelList()),
+			"channels_enabled":      len(hd.streamableChannels()),
+			"network":               networkState("eth0"),
+			"pump":                  hd.pumpInfo(),
+			"learn":                 hd.learnSnapshot(),
+			"guide":                 hd.guideStatus(),
+			"recorder_streams":      hd.recorderStreams(),
 		}
 		writeJSON(w, state)
 	})
@@ -485,6 +486,14 @@ func serveHTTP(root string) error {
 		if v := r.URL.Query().Get("sched_filter"); v != "" {
 			cur.SchedFilter = v
 		}
+		if v := r.URL.Query().Get("weak_signal_threshold"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				http.Error(w, "weak_signal_threshold: not a number", http.StatusBadRequest)
+				return
+			}
+			cur.WeakSignalThreshold = n
+		}
 		if v := r.URL.Query().Get("rec_min_free_gb"); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil {
@@ -503,7 +512,8 @@ func serveHTTP(root string) error {
 			"rec_sort": next.RecSort, "rec_group": next.RecGroup, "rec_view": next.RecView,
 			"rec_filter": next.RecFilter, "sched_sort": next.SchedSort,
 			"sched_view": next.SchedView, "sched_filter": next.SchedFilter,
-			"rec_min_free_gb": next.RecMinFreeGB})
+			"rec_min_free_gb":       next.RecMinFreeGB,
+			"weak_signal_threshold": next.WeakSignalThreshold})
 	}))
 
 	mux.HandleFunc("/api/debug", func(w http.ResponseWriter, r *http.Request) {

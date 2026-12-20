@@ -79,7 +79,10 @@ three-hour window, with a channel column on the left and a timeline across the r
 the screen:
 
 - Each channel row carries its logo, channel number and name. Programme blocks sit on
-  the timeline at their real start and finish times.
+  the timeline at their real start and finish times. If the XML guide has no current or
+  upcoming listings for a channel but broadcast guide (EIT) data exists, HDFR falls back to EIT
+  for that channel and marks it with **(EIT)** in the programme popup and channel
+  picker so you know where the listings came from.
 - Half-hour markers run along the top. A green line marks **now**, and the programme
   currently on air is tinted blue with its own progress bar.
 - The selected channel row is highlighted green; the selected programme has a bright
@@ -168,6 +171,11 @@ The options line lets you change how the list looks; choices are remembered:
 - **Filter**: `All` or `Unwatched`.
 - **Scheduler**: opens the recording schedule (see next section).
 
+These options carry coloured dots matching the remote's colour buttons;
+pressing a colour button cycles its option directly. Repeated presses of
+**APPS** cycle between the Recordings and Scheduler pages; **BACK** leaves the
+panel.
+
 In **List** view each recording has two columns: channel artwork or logo, channel name,
 date and time, and a watched marker on the left; programme name, episode, rating,
 duration and size on the right. **Grid** view shows the same records as 4×2 cover cards.
@@ -228,13 +236,19 @@ first. Anything currently recording is never deleted.
 ## Scheduler
 
 The **Scheduler** is a sibling view inside the Recordings panel. From the Recordings
-options line, highlight **Scheduler** and press **OK**. It lists everything that is
-lined up to record:
+options line, highlight **Scheduler** and press **OK**. The top of the page lists
+the scheduled programmes:
 
-- One-off recordings made with **Record** or **REC**.
-- Upcoming episodes of series links, each as its own scheduled item.
+- Each series link appears **once**, showing its next airing and how many upcoming
+  episodes are queued. If the guide lists the same episode more than once (a repeat
+  later in the week), only the first airing is recorded; if you already have a
+  recording of that episode, later repeat airings are skipped altogether.
+- One-off recordings made with **Record** or **REC** 
 - Series links with nothing left to record — shown as **UNSCHEDULED** (no upcoming
   episodes in the guide).
+- Across the bottom is a **What's next** strip: one row of grid-style tiles showing
+  the next few scheduled airings in time order, as many as fit on screen. It is a
+  preview strip (not scrollable or selectable).
 
 ![Scheduler list](images/mockups/07-scheduler.png)
 
@@ -267,6 +281,39 @@ you do not need to stay on the Scheduler page (or even on the same channel) for 
 fire.
 
 ---
+
+## Info while playing a recording
+
+Press **INFO** during playback for an overlay about the recording. Press **INFO** again for
+Engineering / nerdy details: the stream list read from the file (video/audio/
+subtitle PIDs, languages, codecs, teletext page), etc. 
+
+## Signal tab (Menu → Signal)
+
+The Signal tab shows each multiplex's reception bar and quality, with
+**Sample now** to take a fresh sweep. Under it, **Weak signal threshold** sets
+the live-TV guard (default `500 / 1000`; choose `Off` to disable it). If a
+channel's live signal is below the guard after tuning, the screen shows
+**Signal too weak to watch** with the channel and reading; the live buffer is
+not started and the picture decoder is released. Choose **OK** to retry,
+**BACK** for the previous channel, or **CH+/CH−** to change channel. The
+message stays with the channel while you visit the menu, guide or recordings and
+comes back when you leave them; **INFO** is disabled on a weak channel.
+
+## Info panel (INFO button)
+
+On live TV, press **INFO** to show a lower-third panel over the picture with the
+channel, current programme, time/progress, description and what's on next, plus
+a short technical line (resolution, audio tracks, signal level). Press **INFO**
+again for the **Engineering** view: mux/frequency, guide source, live signal
+level/quality/lock, sweep history range, video resolution, audio tracks with
+PIDs/languages and audio-description availability, and timing/system details.
+When a channel has more than one audio track, use **UP/DOWN** to select a track
+in Engineering and **OK** to switch to it. The clean Info line shows the current
+audio codec when known (MP2, AAC-LATM or AC-3), e.g. `1 audio track (eng, AC-3)`.
+Press INFO again to return to the info view; **BACK** or **EXIT** closes it.
+The panel hides itself after 20 s (info) or 60 s (engineering). It does not
+currently show live bitrate.
 
 ## Menu: Status, Signal and Setup
 
@@ -330,6 +377,11 @@ you of the main ones.
 | **MENU** | Open menu | Switch to menu | Close popup and open menu |
 | **PLAY** | Pause / resume live TV | Pause / resume recording playback | — |
 | **STOP** | Return to live TV | Stop playback, return to live TV | — |
+| **INFO** | Open Info panel | — | — |
+| **Blue** | — | Recordings/Scheduler: cycle Sort | — |
+| **Yellow** | — | Recordings: cycle Group (no-op in Scheduler) | — |
+| **Green** | — | Recordings/Scheduler: cycle View | — |
+| **Red** | — | Recordings/Scheduler: cycle Filter | — |
 
 Small black toasts appear in the lower-left corner for a couple of seconds to confirm
 actions such as `Recording`, `Scheduled`, `Series Link Set`, `Recording cancelled` or

@@ -213,6 +213,16 @@ func (m *recManager) hasEpisode(showNorm, episode, subtitle string) bool {
 	return false
 }
 
+func (m *recManager) recForProbe(id string) (Recording, string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.byIDLocked(id)
+	if r == nil || r.File == "" {
+		return Recording{}, "", false
+	}
+	return *r, filepath.Join(m.dir, r.File), true
+}
+
 func (m *recManager) byIDLocked(id string) *Recording {
 	for i := range m.recs {
 		if m.recs[i].ID == id {
@@ -911,6 +921,35 @@ func (h *hdhr) registerRecordings(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, map[string]any{"ok": true, "recording": rec})
+	})
+
+	mux.HandleFunc("/api/recording/info", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "GET only", http.StatusMethodNotAllowed)
+			return
+		}
+		id := r.URL.Query().Get("id")
+		if id == "" {
+			http.Error(w, "id= required", http.StatusBadRequest)
+			return
+		}
+		rec, path, ok := h.recs.recForProbe(id)
+		if !ok {
+			http.Error(w, "unknown recording", http.StatusNotFound)
+			return
+		}
+		var size int64
+		if st, err := os.Stat(path); err == nil {
+			size = st.Size()
+		}
+		out := map[string]any{"id": rec.ID, "file": rec.File, "path": path, "size": size}
+		streams, err := probeRecordingStreams(path)
+		if err != nil {
+			out["error"] = err.Error()
+		} else {
+			out["streams"] = streams
+		}
+		writeJSON(w, out)
 	})
 
 	mux.HandleFunc("/api/record/progress", func(w http.ResponseWriter, r *http.Request) {

@@ -127,6 +127,14 @@ type Config struct {
 	SchedSort   string `json:"sched_sort"`
 	SchedView   string `json:"sched_view"`
 	SchedFilter string `json:"sched_filter"`
+	// WeakSignalThreshold is the live-TV signal strength guard (0-1000; 0
+	// disables it). After a tune the box reads the tuner's live strength: if
+	// it is below this value, the decoder is stopped, the live buffer is not
+	// started and the page shows a weak-signal message instead of leaving a
+	// black screen on a low-signal multiplex. Default 500; 44 Adelaide sits
+	// around 260-480 while healthy muxes are 860-1000.
+	WeakSignalThreshold int `json:"weak_signal_threshold"`
+
 	// RecMinFreeGB is the free-space floor for recordings: when the SATA
 	// volume drops below this, HDFR deletes watched recordings (oldest first,
 	// then newest) and then oldest unwatched until space is back above it.
@@ -169,17 +177,18 @@ func defaultConfig() Config {
 		RadioNames:         append([]string(nil), defaultRadioNames...),
 		// 30 minutes: the ring evicts while paused, so a long pause can lose
 		// the very frame it is holding. A modest buffer is safer than 4 hours.
-		TSBufferMin:   30,
-		RecPrePadMin:  2,
-		RecPostPadMin: 5,
-		RecSort:       "latest",
-		RecGroup:      "none",
-		RecView:       "list",
-		RecFilter:     "all",
-		SchedSort:     "next",
-		SchedView:     "list",
-		SchedFilter:   "all",
-		RecMinFreeGB:  10,
+		TSBufferMin:         30,
+		RecPrePadMin:        2,
+		RecPostPadMin:       5,
+		RecSort:             "latest",
+		RecGroup:            "none",
+		RecView:             "list",
+		RecFilter:           "all",
+		SchedSort:           "next",
+		SchedView:           "list",
+		SchedFilter:         "all",
+		RecMinFreeGB:        10,
+		WeakSignalThreshold: 500,
 	}
 }
 
@@ -317,6 +326,9 @@ func (c Config) validate() error {
 	}
 	if c.RecMinFreeGB < 0 || c.RecMinFreeGB > 100000 {
 		return fmt.Errorf("rec_min_free_gb %d out of range", c.RecMinFreeGB)
+	}
+	if c.WeakSignalThreshold < 0 || c.WeakSignalThreshold > 1000 {
+		return fmt.Errorf("weak_signal_threshold %d must be 0..1000", c.WeakSignalThreshold)
 	}
 	return nil
 }
