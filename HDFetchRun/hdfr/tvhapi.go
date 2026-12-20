@@ -220,6 +220,7 @@ type tvhProgramme struct {
 	SubTitle  string
 	Episode   string
 	Rating    string
+	Source    string // "" for XMLTV, "eit" for EIT fallback
 }
 
 // epgCache holds the parsed guide. The XMLTV file is ~9 MB, so it is parsed
@@ -229,34 +230,99 @@ type epgCache struct {
 	path  string
 	size  int64
 	mtime time.Time
-	progs []tvhProgramme
+
+	// Hybrid EIT fallback inputs (XMLTV mode only).
+	eitPath  string
+	eitSize  int64
+	eitMtime time.Time
+	xmlProgs []tvhProgramme
+	eitProgs []tvhProgramme
+	xmlIDs   map[int]string
+	eitIDs   map[int]string
+
+	progs   []tvhProgramme
+	ids     map[int]string
+	eitLCNs map[int]bool
+	builtAt int64
 }
 
 var guideEPG epgCache
 
-// programmes returns the guide contents, re-parsing when the file changes.
+// programmes returns the guide contents, re-parsing when either the active
+// guide or the EIT fallback file changes, and rebuilding the merged view as
+// time advances (a channel whose XMLTV data ran out falls back to EIT).
 func (h *hdhr) programmes() []tvhProgramme {
+	if h.guide == nil {
+		return nil
+	}
 	path := h.guide.Path()
 	st, err := os.Stat(path)
 	if err != nil {
 		return nil
 	}
+	eitPath := ""
+	var eitSize int64
+	var eitMtime time.Time
+	if h.guide.guideSource() == "xml" {
+		eitPath = eitGuideFilePath(path)
+		if es, err := os.Stat(eitPath); err == nil {
+			eitSize, eitMtime = es.Size(), es.ModTime()
+		}
+	}
 
+	now := time.Now().Unix()
 	guideEPG.mu.Lock()
 	defer guideEPG.mu.Unlock()
-	if guideEPG.path == path && guideEPG.size == st.Size() && guideEPG.mtime.Equal(st.ModTime()) {
-		return guideEPG.progs
+	changed := guideEPG.path != path || guideEPG.size != st.Size() || !guideEPG.mtime.Equal(st.ModTime()) ||
+		guideEPG.eitPath != eitPath || guideEPG.eitSize != eitSize || !guideEPG.eitMtime.Equal(eitMtime)
+	if changed {
+		xmlProgs, err := parseXMLTV(path)
+		if err != nil {
+			h.log.Printf("tvh: guide parse failed: %v", err)
+			return guideEPG.progs // keep the previous copy
+		}
+		xmlIDs, _ := parseGuideChannelIDs(path)
+		var eitProgs []tvhProgramme
+		var eitIDs map[int]string
+		if eitPath != "" && eitSize > 0 {
+			eitProgs, _ = parseXMLTV(eitPath)
+			eitIDs, _ = parseGuideChannelIDs(eitPath)
+		}
+		guideEPG.path, guideEPG.size, guideEPG.mtime = path, st.Size(), st.ModTime()
+		guideEPG.eitPath, guideEPG.eitSize, guideEPG.eitMtime = eitPath, eitSize, eitMtime
+		guideEPG.xmlProgs, guideEPG.eitProgs = xmlProgs, eitProgs
+		guideEPG.xmlIDs, guideEPG.eitIDs = xmlIDs, eitIDs
+		guideEPG.builtAt = 0
+		h.log.Printf("tvh: parsed %d XMLTV programmes + %d EIT fallback programmes", len(xmlProgs), len(eitProgs))
 	}
+	if changed || guideEPG.progs == nil || hybridStale(guideEPG.builtAt, now) {
+		hg := buildHybridGuide(guideEPG.xmlProgs, guideEPG.eitProgs, guideEPG.xmlIDs, guideEPG.eitIDs, now)
+		guideEPG.progs, guideEPG.ids, guideEPG.eitLCNs = hg.progs, hg.ids, hg.eitLCNs
+		guideEPG.builtAt = now
+		if changed && len(hg.eitLCNs) > 0 {
+			lcns := make([]int, 0, len(hg.eitLCNs))
+			for l := range hg.eitLCNs {
+				lcns = append(lcns, l)
+			}
+			sort.Ints(lcns)
+			h.log.Printf("guide: EIT fallback active for LCNs %v", lcns)
+		}
+	}
+	return guideEPG.progs
+}
 
-	progs, err := parseXMLTV(path)
-	if err != nil {
-		h.log.Printf("tvh: guide parse failed: %v", err)
-		return guideEPG.progs // keep the previous copy
+// guideChannelIDs returns the active guide's LCN -> channel id map, including
+// hybrid EIT-fallback channels. Callers must have called programmes() or this
+// helper does it for them.
+func (h *hdhr) guideChannelIDs() map[int]string {
+	h.programmes()
+	guideEPG.mu.Lock()
+	defer guideEPG.mu.Unlock()
+	out := make(map[int]string, len(guideEPG.ids))
+	for l, id := range guideEPG.ids {
+		out[l] = id
 	}
-	guideEPG.path, guideEPG.size, guideEPG.mtime = path, st.Size(), st.ModTime()
-	guideEPG.progs = progs
-	h.log.Printf("tvh: parsed %d programmes from the guide", len(progs))
-	return progs
+	return out
 }
 
 // parseXMLTV streams the guide once, collecting programmes. Streaming matters:
@@ -451,7 +517,7 @@ func parseZone(z string) (time.Duration, bool) {
 // by a start/end epoch window.
 func (h *hdhr) tvhEPGGrid(w http.ResponseWriter, r *http.Request) {
 	progs := h.programmes()
-	ids := guideIDs.channelIDs(h.guide.Path())
+	ids := h.guideChannelIDs()
 
 	// xmltv id -> LCN, from the cache the playlist uses.
 	byID := make(map[string]int, len(ids))
