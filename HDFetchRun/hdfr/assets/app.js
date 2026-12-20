@@ -19,7 +19,8 @@
     UP: 38, DOWN: 40, LEFT: 37, RIGHT: 39,
     OK: 1073741994, MENU: 1073742338, BACK: 213, EXIT: 203,
     CHUP: 1073741869, CHDOWN: 1073741867,
-    GUIDE: 224, APPS: 1073741974, REC: 210, PLAY: 415, STOP: 413
+    GUIDE: 224, APPS: 1073741974, REC: 210, PLAY: 415, STOP: 413,
+    RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406
   };
 
   /* VHF then UHF: start kHz, step kHz, channel count. Copied from the vendor's
@@ -75,9 +76,10 @@
     confirm: null, confirmPrev: null
   };
   var schedUi = {
-    entries: [], rules: [], rows: [], sel: 0, top: 0, timer: null, loaded: false,
+    entries: [], rules: [], rows: [], next: [], sel: 0, top: 0, timer: null, loaded: false,
     sort: "next", view: "list", filter: "all", focus: "list", opt: 0,
-    popItem: null, popKind: "", popFrom: "browse", popAct: 0, popActions: []
+    popItem: null, popKind: "", popFrom: "browse", popAct: 0, popActions: [],
+    popRuleId: "", popUpcoming: 0
   };
   var toastTimer = null;
   var pb = {
@@ -585,7 +587,7 @@
       nextEl.textContent = ""; fillEl.style.width = "0%";
       return;
     }
-    lcnEl.textContent = "CH " + cpDisplayLcn(it);
+    lcnEl.textContent = "CH " + cpDisplayLcn(it) + (it.source === "eit" ? " (EIT)" : "");
     nameEl.textContent = it.name || "";
     var has = it.title && it.stop > 0;
     progEl.textContent = has ? it.title : "No programme guide information";
@@ -1367,10 +1369,10 @@
 
   function recOptDefs() {
     return [
-      { key: "sort", field: "rec_sort", label: "Sort", vals: [["latest", "Latest"], ["oldest", "Oldest"], ["alpha", "Alphabetical"], ["duration", "Duration"]] },
-      { key: "group", field: "rec_group", label: "Group", vals: [["none", "None"], ["show", "Show"]] },
-      { key: "view", field: "rec_view", label: "View", vals: [["list", "List"], ["grid", "Grid"]] },
-      { key: "filter", field: "rec_filter", label: "Filter", vals: [["all", "All"], ["unwatched", "Unwatched"]] }
+      { key: "sort", field: "rec_sort", label: "Sort", color: "blue", vals: [["latest", "Latest"], ["oldest", "Oldest"], ["alpha", "Alphabetical"], ["duration", "Duration"]] },
+      { key: "group", field: "rec_group", label: "Group", color: "yellow", vals: [["none", "None"], ["show", "Show"]] },
+      { key: "view", field: "rec_view", label: "View", color: "green", vals: [["list", "List"], ["grid", "Grid"]] },
+      { key: "filter", field: "rec_filter", label: "Filter", color: "red", vals: [["all", "All"], ["unwatched", "Unwatched"]] }
     ];
   }
 
@@ -1381,6 +1383,13 @@
     recUi.filter = (daemon.rec_filter === "unwatched") ? "unwatched" : "all";
   }
 
+  function optLabelWithDot(d) {
+    var lab = el("span", "olabel");
+    lab.appendChild(el("span", "odot " + (d.color || "blue"), "\u25cf"));
+    lab.appendChild(document.createTextNode(d.label));
+    return lab;
+  }
+
   function renderRecOpts() {
     var box = $("r-opts");
     if (!box) { return; }
@@ -1389,7 +1398,7 @@
     for (var i = 0; i < defs.length; i++) {
       var d = defs[i];
       var wrap = el("div", "ropt" + ((recUi.focus === "opts" && recUi.opt === i) ? " focus" : ""));
-      wrap.appendChild(el("span", "olabel", d.label));
+      wrap.appendChild(optLabelWithDot(d));
       for (var v = 0; v < d.vals.length; v++) {
         wrap.appendChild(el("span", "oval" + (recUi[d.key] === d.vals[v][0] ? " on" : ""), d.vals[v][1]));
       }
@@ -1420,15 +1429,20 @@
     renderRecs();
   }
 
-  function recOptCycle() {
-    var defs = recOptDefs();
-    var d = defs[recUi.opt];
+  function recOptCycleKey(key) {
+    var defs = recOptDefs(), d = null;
+    for (var i = 0; i < defs.length; i++) { if (defs[i].key === key) { d = defs[i]; break; } }
     if (!d) { return; }
     var cur = recUi[d.key], next = d.vals[0][0];
-    for (var i = 0; i < d.vals.length; i++) {
-      if (d.vals[i][0] === cur) { next = d.vals[(i + 1) % d.vals.length][0]; break; }
+    for (var v = 0; v < d.vals.length; v++) {
+      if (d.vals[v][0] === cur) { next = d.vals[(v + 1) % d.vals.length][0]; break; }
     }
     recOptSet(d.key, next);
+  }
+
+  function recOptCycle() {
+    var d = recOptDefs()[recUi.opt];
+    if (d) { recOptCycleKey(d.key); }
   }
 
   function recLogoBox(lcn, name) {
@@ -1449,6 +1463,7 @@
     if (!artURL) { return recLogoBox(r ? r.lcn : 0, r ? r.channel : ""); }
     var box = el("div", "rlogo");
     var img = document.createElement("img");
+    img.className = "art";
     img.src = artURL;
     img.onerror = function () {
       var fb = recLogoBox(r.lcn, r.channel);
@@ -1973,9 +1988,23 @@
     log("recs: detail id=" + rec.id + " title=" + JSON.stringify(rec.title || "") + " watched=" + (rec.watched ? 1 : 0));
   }
 
+  function renderDetailArt(x) {
+    var box = $("rd-art");
+    if (!box) { return; }
+    box.innerHTML = "";
+    var artURL = x && (x.artwork || x.image);
+    if (!artURL) { box.className = "rdart hidden"; return; }
+    box.className = "rdart";
+    var im = document.createElement("img");
+    im.src = artURL;
+    im.onerror = function () { box.className = "rdart hidden"; };
+    box.appendChild(im);
+  }
+
   function renderRecDetail() {
     var r = recUi.popRec;
     if (!r) { return; }
+    renderDetailArt(r);
     var nowSec = Math.floor(Date.now() / 1000);
     $("rd-meta").textContent = "CH " + r.lcn + (r.channel ? " \u00b7 " + r.channel : "") +
       (r.started_at || r.start ? " \u00b7 " + localDateLabel(r.started_at || r.start) : "") +
@@ -2221,9 +2250,9 @@
 
   function schedOptDefs() {
     return [
-      { key: "sort", field: "sched_sort", label: "Sort", vals: [["next", "Next"], ["alpha", "Alphabetical"]] },
-      { key: "view", field: "sched_view", label: "View", vals: [["list", "List"], ["grid", "Grid"]] },
-      { key: "filter", field: "sched_filter", label: "Filter", vals: [["all", "All"], ["unscheduled", "Unscheduled"]] }
+      { key: "sort", field: "sched_sort", label: "Sort", color: "blue", vals: [["next", "Next"], ["alpha", "Alphabetical"]] },
+      { key: "view", field: "sched_view", label: "View", color: "green", vals: [["list", "List"], ["grid", "Grid"]] },
+      { key: "filter", field: "sched_filter", label: "Filter", color: "red", vals: [["all", "All"], ["unscheduled", "Unscheduled"]] }
     ];
   }
 
@@ -2241,7 +2270,7 @@
     for (var i = 0; i < defs.length; i++) {
       var d = defs[i];
       var wrap = el("div", "ropt" + ((schedUi.focus === "opts" && schedUi.opt === i) ? " focus" : ""));
-      wrap.appendChild(el("span", "olabel", d.label));
+      wrap.appendChild(optLabelWithDot(d));
       for (var v = 0; v < d.vals.length; v++) {
         wrap.appendChild(el("span", "oval" + (schedUi[d.key] === d.vals[v][0] ? " on" : ""), d.vals[v][1]));
       }
@@ -2252,20 +2281,68 @@
     box.appendChild(back);
   }
 
+  function schedSeriesEntry(e) {
+    return !!(e && (e.kind === "series" || e.series));
+  }
+
   function schedRowTitle(row) {
-    var x = row.entry || row.rule;
-    return String((x && (x.show || x.title || x.channel)) || "Scheduled").trim();
+    if (!row) { return "Scheduled"; }
+    if (row.kind === "series") {
+      var r = row.rule || {}, e = row.entry || {};
+      return String(r.show || e.show || e.title || r.channel || "Scheduled").trim();
+    }
+    var x = row.entry || row.rule || {};
+    return String(x.show || x.title || x.channel || "Scheduled").trim();
+  }
+
+  function schedRowStart(row) {
+    if (!row || row.kind === "rule") { return 0; }
+    var list = row.entries || [], e = row.entry || {};
+    var best = num(e.start);
+    for (var i = 0; i < list.length; i++) {
+      var s = num(list[i].start);
+      if (s && (!best || s < best)) { best = s; }
+    }
+    return best;
+  }
+
+  function schedRowRuleId(row) {
+    if (!row) { return ""; }
+    if (row.kind === "rule") { return (row.rule || {}).id || ""; }
+    if (row.kind === "series") { return row.ruleId || ((row.entry || {}).rule_id || ""); }
+    return (row.entry || {}).rule_id || "";
   }
 
   function schedBuildRows() {
-    var items = [];
-    for (var i = 0; i < schedUi.entries.length; i++) {
-      items.push({ kind: "entry", key: "se:" + schedUi.entries[i].id, entry: schedUi.entries[i] });
+    var entries = schedUi.entries || [];
+    var rules = schedUi.rules || [];
+    var items = [], groups = {}, groupOrder = [];
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      if (schedSeriesEntry(e)) {
+        var rid = e.rule_id || ("grp:" + (e.show || e.title || "") + ":" + num(e.lcn));
+        if (!groups[rid]) { groups[rid] = []; groupOrder.push(rid); }
+        groups[rid].push(e);
+      } else {
+        items.push({ kind: "entry", key: "se:" + e.id, entry: e, ruleId: e.rule_id || "" });
+      }
     }
-    for (var j = 0; j < schedUi.rules.length; j++) {
-      var r = schedUi.rules[j];
-      if (num(r.upcoming) === 0) {
-        items.push({ kind: "rule", key: "rule:" + r.id, rule: r });
+    for (var g = 0; g < groupOrder.length; g++) {
+      var gid = groupOrder[g];
+      var list = groups[gid].slice();
+      list.sort(function (a, b) {
+        var as = num(a.start), bs = num(b.start);
+        if (as !== bs) { return as - bs; }
+        return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+      });
+      var rule = null;
+      for (var r = 0; r < rules.length; r++) { if (rules[r].id === gid) { rule = rules[r]; break; } }
+      items.push({ kind: "series", key: "grp:" + gid, rule: rule, ruleId: gid, entries: list, entry: list[0] });
+    }
+    for (var j = 0; j < rules.length; j++) {
+      var ru = rules[j];
+      if (num(ru.upcoming) === 0) {
+        items.push({ kind: "rule", key: "rule:" + ru.id, rule: ru });
       }
     }
     if (schedUi.filter === "unscheduled") {
@@ -2273,11 +2350,8 @@
       for (var f = 0; f < items.length; f++) { if (items[f].kind === "rule") { only.push(items[f]); } }
       items = only;
     }
-    function tkey(it) {
-      var x = it.entry || it.rule;
-      return String((x && (x.show || x.title || "")) || "").toLowerCase();
-    }
-    function st(it) { return it.kind === "entry" ? num(it.entry.start) : 0; }
+    function tkey(it) { return schedRowTitle(it).toLowerCase(); }
+    function st(it) { return schedRowStart(it); }
     items.sort(function (a, b) {
       var ar = a.kind === "rule", br = b.kind === "rule";
       if (schedUi.sort === "alpha") {
@@ -2295,6 +2369,18 @@
     return items;
   }
 
+  function schedBuildNext() {
+    var list = (schedUi.entries || []).slice();
+    list.sort(function (a, b) {
+      var as = num(a.start), bs = num(b.start);
+      if (as !== bs) { return as - bs; }
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    });
+    return list;
+  }
+
+  function schedListVisible() { return 4; }
+
   function schedKeepVisible() {
     var n = schedUi.rows.length;
     if (!n) { schedUi.sel = 0; schedUi.top = 0; return; }
@@ -2310,9 +2396,10 @@
       if (topRow < 0) { topRow = 0; }
       schedUi.top = topRow * 4;
     } else {
+      var vis = schedListVisible();
       if (schedUi.sel < schedUi.top) { schedUi.top = schedUi.sel; }
-      if (schedUi.sel >= schedUi.top + 6) { schedUi.top = schedUi.sel - 5; }
-      if (schedUi.top > n - 6) { schedUi.top = Math.max(0, n - 6); }
+      if (schedUi.sel >= schedUi.top + vis) { schedUi.top = schedUi.sel - vis + 1; }
+      if (schedUi.top > n - vis) { schedUi.top = Math.max(0, n - vis); }
       if (schedUi.top < 0) { schedUi.top = 0; }
     }
   }
@@ -2321,6 +2408,7 @@
     var prev = keepKey || "";
     if (!prev && schedUi.rows.length && schedUi.rows[schedUi.sel]) { prev = schedUi.rows[schedUi.sel].key; }
     schedUi.rows = schedBuildRows();
+    schedUi.next = schedBuildNext();
     var sel = -1;
     if (prev) {
       for (var i = 0; i < schedUi.rows.length; i++) {
@@ -2332,26 +2420,59 @@
   }
 
   function schedStatus(row) {
+    if (!row) { return ""; }
     if (row.kind === "rule") { return "UNSCHEDULED"; }
-    var e = row.entry;
+    if (row.kind === "series") {
+      var list = row.entries || [];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].status === "recording") { return "RECORDING"; }
+      }
+      return "SERIES";
+    }
+    var e = row.entry || {};
     if (e.status === "recording") { return "RECORDING"; }
-    if (e.kind === "series" || e.series) { return "SERIES"; }
+    if (schedSeriesEntry(e)) { return "SERIES"; }
     return "SCHEDULED";
   }
 
   function schedWhen(x, isRule) {
-    if (isRule || !x.start) { return "No upcoming episodes"; }
+    if (isRule || !x || !x.start) { return "No upcoming episodes"; }
     return localDateLabel(x.start) + " \u00b7 " + localClock(x.start) + "\u2013" + localClock(x.stop);
   }
 
+  function schedRowWhen(row) {
+    if (!row || row.kind === "rule") { return "No upcoming episodes"; }
+    if (row.kind === "series") {
+      var list = row.entries || [], rec = null;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].status === "recording") { rec = list[i]; break; }
+      }
+      var e = rec || list[0];
+      if (!e) { return "No upcoming episodes"; }
+      return (rec ? "Now: " : "Next: ") + localDateLabel(e.start) + " \u00b7 " +
+        localClock(e.start) + "\u2013" + localClock(e.stop);
+    }
+    return schedWhen(row.entry || {}, false);
+  }
+
+  function schedEntryParts(e) {
+    var parts = [];
+    var ep = [e.episode, e.subtitle].filter(Boolean).join(" \u00b7 ");
+    if (ep) { parts.push(ep); }
+    if (e.rating) { parts.push("Rated " + e.rating); }
+    var dur = num(e.stop) - num(e.start);
+    if (dur > 0) { parts.push(tsFmt(dur)); }
+    return parts;
+  }
+
   function renderSchedListRow(row, sel) {
-    var x = row.entry || row.rule;
+    var x = row.entry || row.rule || {};
     var rowEl = el("div", "rrow" + (sel ? " sel" : ""));
     var left = el("div", "rleft");
     left.appendChild(recListCover(x));
     var c1 = el("div", "rcol1");
-    c1.appendChild(el("div", "rchan", x.channel || ("CH " + x.lcn)));
-    c1.appendChild(el("div", "rwhen", schedWhen(x, row.kind === "rule")));
+    c1.appendChild(el("div", "rchan", x.channel || ("CH " + num(x.lcn))));
+    c1.appendChild(el("div", "rwhen", schedRowWhen(row)));
     var st = schedStatus(row);
     c1.appendChild(el("div", "rwatch" + (row.kind === "rule" ? " dim" : ""), st));
     left.appendChild(c1);
@@ -2361,14 +2482,17 @@
     var line = el("div", "repi");
     if (row.kind === "rule") {
       line.appendChild(document.createTextNode("Series link \u00b7 no future airings in guide"));
+    } else if (row.kind === "series") {
+      var list = row.entries || [], n = list.length, next = row.entry || {};
+      var bits = [n + " upcoming"];
+      var ep = [next.episode, next.subtitle].filter(Boolean).join(" \u00b7 ");
+      if (ep) { bits.push("next " + ep); }
+      if (next.rating) { bits.push("Rated " + next.rating); }
+      bits.push("Series link");
+      line.appendChild(document.createTextNode(bits.join(" \u00b7 ")));
     } else {
-      var parts = [];
-      var ep = [x.episode, x.subtitle].filter(Boolean).join(" \u00b7 ");
-      if (ep) { parts.push(ep); }
-      if (x.rating) { parts.push("Rated " + x.rating); }
-      var dur = num(x.stop) - num(x.start);
-      if (dur > 0) { parts.push(tsFmt(dur)); }
-      if (x.kind === "series" || x.series) { parts.push("Series link"); }
+      var parts = schedEntryParts(x);
+      if (schedSeriesEntry(x)) { parts.push("Series link"); }
       line.appendChild(document.createTextNode(parts.join(" \u00b7 ") || schedStatus(row)));
     }
     c2.appendChild(line);
@@ -2377,23 +2501,38 @@
   }
 
   function renderSchedGridCell(row, sel) {
-    var x = row.entry || row.rule;
+    var x = row.entry || row.rule || {};
     var cell = el("div", "rgcell" + (sel ? " sel" : ""));
     cell.appendChild(recCoverBox(x, "rgcov"));
     cell.appendChild(el("div", "rgttl", schedRowTitle(row)));
     var meta = [];
     meta.push("CH " + num(x.lcn));
-    if (row.kind === "rule" || !x.start) { meta.push("No upcoming episodes"); }
+    if (row.kind === "rule" || !schedRowStart(row)) { meta.push("No upcoming episodes"); }
     else { meta.push(localDateLabel(x.start) + " \u00b7 " + localClock(x.start)); }
     cell.appendChild(el("div", "rgmeta", meta.join(" \u00b7 ")));
     var sub = schedStatus(row);
-    if (row.kind === "entry") {
+    if (row.kind === "series") {
+      sub += " \u00b7 " + (row.entries || []).length + " upcoming";
+    } else if (row.kind === "entry") {
       var ep = [x.episode, x.subtitle].filter(Boolean).join(" \u00b7 ");
       if (ep) { sub += " \u00b7 " + ep; }
     }
     var subEl = el("div", "rgsub", sub);
     if (row.kind === "rule") { subEl.style.color = "#73808d"; }
     cell.appendChild(subEl);
+    return cell;
+  }
+
+  function renderNextCell(e) {
+    var cell = el("div", "snextcell");
+    cell.appendChild(recCoverBox(e, "snextcov"));
+    cell.appendChild(el("div", "snextttl", e.show || e.title || "Scheduled"));
+    var bits = [];
+    if (e.status === "recording") { bits.push("REC"); }
+    bits.push("CH " + num(e.lcn));
+    bits.push(localDateLabel(e.start));
+    bits.push(localClock(e.start));
+    cell.appendChild(el("div", "snextmeta", bits.join(" \u00b7 ")));
     return cell;
   }
 
@@ -2423,13 +2562,19 @@
 
   function schedBodySignature() {
     var a = [schedUi.focus, schedUi.opt, schedUi.sort, schedUi.view, schedUi.filter,
-      schedUi.sel, schedUi.top, schedUi.loaded ? 1 : 0, schedUi.rows.length];
+      schedUi.sel, schedUi.top, schedUi.loaded ? 1 : 0, schedUi.rows.length, schedUi.next.length,
+      $("r-body").clientWidth];
     for (var i = 0; i < schedUi.rows.length; i++) {
       var row = schedUi.rows[i];
-      var x = row.entry || row.rule;
+      var x = row.entry || row.rule || {};
       a.push(row.kind, row.key, x.title || "", x.show || "", x.channel || "", num(x.lcn),
         num(x.start), num(x.stop), x.status || "", x.artwork || "", x.image || "", x.desc || "",
-        x.episode || "", x.subtitle || "", x.rating || "", x.rule_id || "", num(x.upcoming));
+        x.episode || "", x.subtitle || "", x.rating || "", x.rule_id || "", num(x.upcoming),
+        row.entries ? row.entries.length : 0);
+    }
+    for (var j = 0; j < schedUi.next.length; j++) {
+      var ne = schedUi.next[j];
+      a.push(ne.id, num(ne.start), ne.status || "", ne.title || "", ne.show || "", ne.artwork || "", ne.image || "");
     }
     return a.join("\u001f");
   }
@@ -2452,36 +2597,52 @@
     var body = $("r-body");
     body.innerHTML = "";
     if (!schedUi.loaded) { renderSchedFoot(); schedBodySig = schedBodySignature(); return; }
+    var split = el("div", "schedsplit");
+    var main = el("div", "schedmain");
+    var showNext = (schedUi.filter !== "unscheduled") && (schedUi.next || []).length > 0;
     if (!schedUi.rows.length) {
       var msg = schedUi.filter === "unscheduled"
         ? "No unscheduled series links"
         : "No scheduled recordings \u2014 press Record or Record Series in the guide";
-      body.appendChild(el("div", "rempty", msg));
-      renderSchedFoot();
-      schedBodySig = schedBodySignature();
-      return;
-    }
-    if (schedUi.view === "grid") {
+      main.appendChild(el("div", "schedempty", msg));
+    } else if (schedUi.view === "grid") {
       var wrap = el("div", "rgrid");
       var end = Math.min(schedUi.rows.length, schedUi.top + 8);
       for (var i = schedUi.top; i < end; i++) {
         wrap.appendChild(renderSchedGridCell(schedUi.rows[i], i === schedUi.sel));
       }
-      body.appendChild(wrap);
+      main.appendChild(wrap);
     } else {
-      var end2 = Math.min(schedUi.rows.length, schedUi.top + 6);
-      for (var j = schedUi.top; j < end2; j++) {
-        body.appendChild(renderSchedListRow(schedUi.rows[j], j === schedUi.sel));
+      var end2 = Math.min(schedUi.rows.length, schedUi.top + schedListVisible());
+      for (var j2 = schedUi.top; j2 < end2; j2++) {
+        main.appendChild(renderSchedListRow(schedUi.rows[j2], j2 === schedUi.sel));
       }
     }
+    if (!showNext) { main.className = "schedmain only"; }
+    split.appendChild(main);
+    if (showNext) {
+      var nxWrap = el("div", "schednext");
+      nxWrap.appendChild(el("div", "schednexthead", "What's next"));
+      var nxRow = el("div", "schednextrow");
+      var avail = body.clientWidth || 1148;
+      var fit = Math.max(1, Math.floor((avail + 12) / (180 + 12)));
+      var nShow = Math.min(schedUi.next.length, fit);
+      for (var k = 0; k < nShow; k++) {
+        nxRow.appendChild(renderNextCell(schedUi.next[k]));
+      }
+      nxWrap.appendChild(nxRow);
+      split.appendChild(nxWrap);
+    }
+    body.appendChild(split);
     renderSchedFoot();
     schedBodySig = schedBodySignature();
   }
 
   function schedHighlightOnly() {
+    var root = document.querySelector("#r-body .schedmain") || document;
     var boxes = null;
-    if (schedUi.view === "grid") { boxes = document.querySelectorAll("#r-body .rgcell"); }
-    else { boxes = document.querySelectorAll("#r-body .rrow"); }
+    if (schedUi.view === "grid") { boxes = root.querySelectorAll(".rgcell"); }
+    else { boxes = root.querySelectorAll(".rrow"); }
     for (var i = 0; i < boxes.length; i++) {
       var on = (i + schedUi.top) === schedUi.sel;
       var b = boxes[i];
@@ -2496,7 +2657,8 @@
     if (mode !== "recs") { return; }
     $("rdetail").className = "hidden";
     mode = "sched";
-    schedUi.focus = "list"; schedUi.opt = 0; schedUi.sel = 0; schedUi.top = 0; schedUi.popItem = null;
+    schedUi.focus = "list"; schedUi.opt = 0; schedUi.sel = 0; schedUi.top = 0;
+    schedUi.popItem = null; schedUi.next = []; schedUi.popRuleId = ""; schedUi.popUpcoming = 0;
     schedSyncOpts();
     $("r-brand").textContent = "Scheduler";
     $("r-sub").textContent = "loading\u2026";
@@ -2594,15 +2756,20 @@
     renderScheduler();
   }
 
-  function schedOptCycle() {
-    var defs = schedOptDefs();
-    var d = defs[schedUi.opt];
+  function schedOptCycleKey(key) {
+    var defs = schedOptDefs(), d = null;
+    for (var i = 0; i < defs.length; i++) { if (defs[i].key === key) { d = defs[i]; break; } }
     if (!d) { return; }
     var cur = schedUi[d.key], next = d.vals[0][0];
-    for (var i = 0; i < d.vals.length; i++) {
-      if (d.vals[i][0] === cur) { next = d.vals[(i + 1) % d.vals.length][0]; break; }
+    for (var v = 0; v < d.vals.length; v++) {
+      if (d.vals[v][0] === cur) { next = d.vals[(v + 1) % d.vals.length][0]; break; }
     }
     schedOptSet(d.key, next);
+  }
+
+  function schedOptCycle() {
+    var d = schedOptDefs()[schedUi.opt];
+    if (d) { schedOptCycleKey(d.key); }
   }
 
   function schedPost(url, cb) {
@@ -2618,6 +2785,10 @@
     if (row.kind === "rule") {
       return [{ act: "cancelseries", label: "Cancel series" }, { act: "close", label: "Close" }];
     }
+    if (row.kind === "series") {
+      return [{ act: "cancel", label: "Cancel next recording" },
+        { act: "cancelseries", label: "Cancel series" }, { act: "close", label: "Close" }];
+    }
     var e = row.entry || {};
     if (e.kind === "series" || e.series) {
       return [{ act: "cancel", label: "Cancel this recording" },
@@ -2630,6 +2801,8 @@
     if (!row) { return; }
     schedUi.popKind = row.kind;
     schedUi.popItem = row.entry || row.rule;
+    schedUi.popRuleId = schedRowRuleId(row);
+    schedUi.popUpcoming = (row.kind === "series" && row.entries) ? row.entries.length : 0;
     schedUi.popFrom = from || "browse";
     schedUi.popActions = schedDetailActions(row);
     schedUi.popAct = schedUi.popActions.length - 1; /* safe default: Close */
@@ -2642,10 +2815,14 @@
   function renderSchedDetail() {
     var x = schedUi.popItem;
     if (!x) { return; }
+    renderDetailArt(x);
     var isRule = schedUi.popKind === "rule";
-    var meta = "CH " + num(x.lcn) + (x.channel ? " \u00b7 " + x.channel : "") +
-      " \u00b7 " + (isRule ? "no upcoming episodes" : (localDateLabel(x.start) + " \u00b7 " + localClock(x.start) + " \u2013 " + localClock(x.stop)));
+    var isSeries = schedUi.popKind === "series";
+    var meta = "CH " + num(x.lcn) + (x.channel ? " \u00b7 " + x.channel : "");
+    if (isRule) { meta += " \u00b7 no upcoming episodes"; }
+    else { meta += " \u00b7 " + localDateLabel(x.start) + " \u00b7 " + localClock(x.start) + " \u2013 " + localClock(x.stop); }
     if (!isRule && x.status === "recording") { meta += " \u00b7 RECORDING"; }
+    if (isSeries) { meta += " \u00b7 Series link"; }
     $("rd-meta").textContent = meta;
     $("rd-title").textContent = x.title || x.show || x.channel || "Scheduled";
     var det = $("rd-detail");
@@ -2657,10 +2834,18 @@
     if (isRule) {
       txt.push("Series link");
       if (x.show) { txt.push("Show: " + x.show); }
-    } else {
-      txt.push((x.kind === "series" || x.series) ? "Series link" : "One-off recording");
+    } else if (isSeries) {
+      txt.push("Series link");
+      var n = schedUi.popUpcoming || 0;
+      if (n > 0) { txt.push(n + " scheduled recording" + (n === 1 ? "" : "s")); }
+      txt.push("next recording");
       var dur = num(x.stop) - num(x.start);
       if (dur > 0) { txt.push("Duration " + tsFmt(dur)); }
+      if (x.status === "recording") { txt.push("Recording now"); }
+    } else {
+      txt.push("One-off recording");
+      var dur2 = num(x.stop) - num(x.start);
+      if (dur2 > 0) { txt.push("Duration " + tsFmt(dur2)); }
       if (x.status === "recording") { txt.push("Recording now"); }
     }
     det.appendChild(document.createTextNode(txt.join(" \u00b7 ")));
@@ -2698,7 +2883,7 @@
       return;
     }
     if (a.act === "cancelseries") {
-      var ruleID = schedUi.popKind === "rule" ? x.id : (x.rule_id || "");
+      var ruleID = schedUi.popRuleId || (schedUi.popKind === "rule" ? x.id : (x.rule_id || ""));
       if (!ruleID) { toast("Cancel failed"); return; }
       openConfirm("Cancel series. Are you sure?", function () {
         $("rdetail").className = "hidden"; schedUi.popItem = null; mode = "sched";
@@ -2882,7 +3067,7 @@
 
       var ch = el("div", "gchan");
       var ci = el("div", "gchinfo");
-      ci.appendChild(el("div", "gch-num", "CH " + row.lcn));
+      ci.appendChild(el("div", "gch-num", "CH " + row.lcn + (row.source === "eit" ? " (EIT)" : "")));
       ci.appendChild(el("div", "gch-name", row.name || ""));
       ch.appendChild(ci);
       var logo = document.createElement("img");
@@ -3015,7 +3200,7 @@
   function renderProgPop() {
     var row = gd.popRow, p = gd.popProg;
     if (!row || !p) { return; }
-    $("gp-meta").textContent = "CH " + row.lcn + " \u00b7 " + (row.name || "") +
+    $("gp-meta").textContent = "CH " + row.lcn + (row.source === "eit" ? " (EIT)" : "") + " \u00b7 " + (row.name || "") +
       "  \u00b7  " + localDateLabel(p.start) + "  \u00b7  " +
       localClock(p.start) + " \u2013 " + localClock(p.stop);
     $("gp-title").textContent = p.title || "";
@@ -4860,12 +5045,14 @@
       var row = schedUi.rows[schedUi.sel] || null;
       var x = row ? (row.entry || row.rule) : null;
       return { mode: mode, entries: schedUi.entries.length, rules: schedUi.rules.length, rows: schedUi.rows.length,
+        next: schedUi.next.length, nextFirst: schedUi.next.length ? (schedUi.next[0].show || schedUi.next[0].title || "") : "",
+        groupN: row && row.entries ? row.entries.length : 0,
         sel: schedUi.sel, top: schedUi.top, sort: schedUi.sort, view: schedUi.view, filter: schedUi.filter,
         focus: schedUi.focus, opt: schedUi.opt, loaded: schedUi.loaded, kind: row ? row.kind : "",
-        title: x ? (x.title || x.show || "") : "", lcn: x ? num(x.lcn) : 0,
+        title: row ? schedRowTitle(row) : "", lcn: x ? num(x.lcn) : 0,
         start: x ? num(x.start) : 0, stop: x ? num(x.stop) : 0, status: x ? (x.status || "") : "",
         upcoming: x ? num(x.upcoming) : 0,
-        ruleId: x ? (row.kind === "rule" ? x.id : (x.rule_id || "")) : "",
+        ruleId: row ? schedRowRuleId(row) : "",
         popOpen: mode === "sdetail", popTitle: schedUi.popItem ? (schedUi.popItem.title || schedUi.popItem.show || "") : "",
         popAct: schedUi.popAct, popActions: (schedUi.popActions || []).map(function (a) { return a.label; }),
         confirmMsg: recUi.confirm ? recUi.confirm.msg : "", confirmSel: recUi.confirm ? recUi.confirm.sel : -1 };
@@ -4874,7 +5061,7 @@
     guide: function () {
       var row = guideSelRow(), p = guideSelProg();
       return { mode: mode, row: gd.sel, n: gd.rows.length, top: gd.top,
-        lcn: row ? row.lcn : 0, name: row ? row.name : "", start: gd.start, focus: gd.focus,
+        lcn: row ? row.lcn : 0, name: row ? row.name : "", source: row ? (row.source || "") : "", start: gd.start, focus: gd.focus,
         title: p ? p.title : "", pstart: p ? p.start : 0, pstop: p ? p.stop : 0,
         act: gd.act, popTitle: gd.popProg ? gd.popProg.title : "", note: gd.note || "" };
     },
@@ -4943,7 +5130,7 @@
       if (kc === K.RIGHT && sacts.length) { schedUi.popAct = (schedUi.popAct + 1) % sacts.length; renderSchedDetail(); return; }
       if (kc === K.OK) { schedDetailAction(); return; }
       if (kc === K.BACK || kc === K.EXIT) { closeSchedDetail(); return; }
-      if (kc === K.APPS) { $("rdetail").className = "hidden"; schedUi.popItem = null; closeRecs(); return; }
+      if (kc === K.APPS) { $("rdetail").className = "hidden"; schedUi.popItem = null; closeScheduler(); return; }
       if (kc === K.MENU) { $("rdetail").className = "hidden"; schedUi.popItem = null; closeRecs(true); openMenu(); return; }
       return;
     }
@@ -4953,11 +5140,15 @@
       if (kc === K.RIGHT && acts.length) { recUi.popAct = (recUi.popAct + 1) % acts.length; renderRecDetail(); return; }
       if (kc === K.OK) { recDetailAction(); return; }
       if (kc === K.BACK || kc === K.EXIT) { closeRecDetail(); return; }
-      if (kc === K.APPS) { $("rdetail").className = "hidden"; recUi.popRec = null; closeRecs(); return; }
+      if (kc === K.APPS) { closeRecDetail(); openScheduler(); return; }
       if (kc === K.MENU) { $("rdetail").className = "hidden"; recUi.popRec = null; closeRecs(true); openMenu(); return; }
       return;
     }
     if (mode === "sched") {
+      if (kc === K.BLUE) { schedOptCycleKey("sort"); return; }
+      if (kc === K.GREEN) { schedOptCycleKey("view"); return; }
+      if (kc === K.RED) { schedOptCycleKey("filter"); return; }
+      if (kc === K.YELLOW) { return; }
       if (schedUi.focus === "opts") {
         var snopt = schedOptDefs().length + 1;
         if (kc === K.LEFT) { schedUi.opt = (schedUi.opt + snopt - 1) % snopt; renderScheduler(); log("sched: opt focus " + schedUi.opt); return; }
@@ -4968,7 +5159,7 @@
           return;
         }
         if (kc === K.DOWN || kc === K.BACK || kc === K.EXIT) { schedUi.focus = "list"; renderScheduler(); log("sched: focus list"); return; }
-        if (kc === K.APPS) { closeRecs(); return; }
+        if (kc === K.APPS) { closeScheduler(); return; }
         if (kc === K.MENU) { closeRecs(true); openMenu(); return; }
         return;
       }
@@ -4985,18 +5176,22 @@
       if (kc === K.RIGHT) { if (sgrid) { schedGridMove(1, 0); } return; }
       if (kc === K.OK) { openSchedDetail(schedUi.rows[schedUi.sel], "browse"); return; }
       if (kc === K.BACK || kc === K.EXIT) { closeScheduler(); return; }
-      if (kc === K.APPS) { closeRecs(); return; }
+      if (kc === K.APPS) { closeScheduler(); return; }
       if (kc === K.MENU) { closeRecs(true); openMenu(); return; }
       return;
     }
     if (mode === "recs") {
+      if (kc === K.BLUE) { recOptCycleKey("sort"); return; }
+      if (kc === K.YELLOW) { recOptCycleKey("group"); return; }
+      if (kc === K.GREEN) { recOptCycleKey("view"); return; }
+      if (kc === K.RED) { recOptCycleKey("filter"); return; }
       if (recUi.focus === "opts") {
         var nopt = recOptDefs().length + 1;
         if (kc === K.LEFT) { recUi.opt = (recUi.opt + nopt - 1) % nopt; renderRecOpts(); renderRecFoot(); recBodySig = recBodySignature(); log("recs: opt focus " + recUi.opt); return; }
         if (kc === K.RIGHT) { recUi.opt = (recUi.opt + 1) % nopt; renderRecOpts(); renderRecFoot(); recBodySig = recBodySignature(); log("recs: opt focus " + recUi.opt); return; }
         if (kc === K.OK) { if (recUi.opt >= recOptDefs().length) { openScheduler(); } else { recOptCycle(); } return; }
         if (kc === K.DOWN || kc === K.BACK || kc === K.EXIT) { recUi.focus = "list"; renderRecOpts(); renderRecFoot(); recBodySig = recBodySignature(); log("recs: focus list"); return; }
-        if (kc === K.APPS) { closeRecs(); return; }
+        if (kc === K.APPS) { openScheduler(); return; }
         if (kc === K.MENU) { closeRecs(true); openMenu(); return; }
         return;
       }
@@ -5011,7 +5206,7 @@
           }
           if (kc === K.DOWN) { recUi.showFocus = "episodes"; renderRecs(); return; }
           if (kc === K.BACK || kc === K.EXIT) { recUi.showFocus = "episodes"; renderRecs(); return; }
-          if (kc === K.APPS) { closeRecs(); return; }
+          if (kc === K.APPS) { openScheduler(); return; }
           if (kc === K.MENU) { closeRecs(true); openMenu(); return; }
           return;
         }
@@ -5022,7 +5217,7 @@
         if (kc === K.DOWN) { showMove(1); return; }
         if (kc === K.OK) { openRecDetail(recUi.showEps[recUi.showSel], "show"); return; }
         if (kc === K.BACK || kc === K.EXIT) { closeShowPage(); return; }
-        if (kc === K.APPS) { closeRecs(); return; }
+        if (kc === K.APPS) { openScheduler(); return; }
         if (kc === K.MENU) { closeRecs(true); openMenu(); return; }
         return;
       }
@@ -5038,7 +5233,8 @@
       if (kc === K.LEFT) { if (grid) { recsGridMove(-1, 0); } return; }
       if (kc === K.RIGHT) { if (grid) { recsGridMove(1, 0); } return; }
       if (kc === K.OK) { recsOpenSelected(); return; }
-      if (kc === K.BACK || kc === K.EXIT || kc === K.APPS) { closeRecs(); return; }
+      if (kc === K.BACK || kc === K.EXIT) { closeRecs(); return; }
+      if (kc === K.APPS) { openScheduler(); return; }
       if (kc === K.MENU) { closeRecs(true); openMenu(); return; }
       return;
     }

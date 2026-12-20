@@ -714,6 +714,11 @@ html, body {
   font-size: 11.5px; font-weight: 800; letter-spacing: 0.08em;
   text-transform: uppercase; color: #8d9aa7; margin-right: 7px;
 }
+#recs .ropt .olabel .odot { font-size: 10px; line-height: 1; margin-right: 5px; vertical-align: 1px; }
+#recs .ropt .olabel .odot.blue { color: #4ea8ff; }
+#recs .ropt .olabel .odot.yellow { color: #ffcf6b; }
+#recs .ropt .olabel .odot.green { color: #57d9a3; }
+#recs .ropt .olabel .odot.red { color: #ff6b6b; }
 #recs .ropt .oval {
   font-size: 13px; font-weight: 700;
   padding: 3px 9px; margin-right: 3px;
@@ -726,6 +731,7 @@ html, body {
 #recs .rbody {
   -webkit-box-flex: 1; -webkit-flex: 1; flex: 1;
   margin-top: 8px; margin-bottom: 4px; overflow: hidden;
+  position: relative;
 }
 #recs .rfoot {
   display: -webkit-box; display: -webkit-flex; display: flex;
@@ -760,6 +766,7 @@ html, body {
   -webkit-justify-content: center; justify-content: center;
 }
 #recs .rlogo img { max-width: 78px; max-height: 40px; display: block; }
+#recs .rlogo img.art { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; }
 #recs .rlogo .rlogo-fb { display: none; font-size: 15px; font-weight: 800; color: #8fa2b2; }
 #recs .rlogo.noimg .rlogo-fb { display: block; }
 #recs .rcol1 { -webkit-flex: 1 1 0; flex: 1 1 0; min-width: 0; }
@@ -804,7 +811,7 @@ html, body {
   -webkit-align-items: center; align-items: center;
   -webkit-justify-content: center; justify-content: center;
 }
-#recs .rgcov img.art { max-width: 100%; max-height: 128px; display: block; }
+#recs .rgcov img.art { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; display: block; }
 #recs .rgcov img.rglogo { max-width: 130px; max-height: 68px; display: block; }
 #recs .rgcov .rginit { font-size: 40px; font-weight: 800; color: #2c465a; }
 #recs .rgwatch { position: absolute; right: 7px; top: 7px; background: #12362d; border: 1px solid #57d9a3; color: #57d9a3; border-radius: 5px; padding: 2px 7px; font-size: 11px; font-weight: 800; }
@@ -827,7 +834,7 @@ html, body {
   -webkit-align-items: center; align-items: center;
   -webkit-justify-content: center; justify-content: center;
 }
-#recs .rshowcov img.art { max-width: 100%; max-height: 94px; display: block; }
+#recs .rshowcov img.art { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; display: block; }
 #recs .rshowcov img.rglogo { max-width: 130px; max-height: 68px; display: block; }
 #recs .rshowcov .rginit { font-size: 34px; font-weight: 800; color: #2c465a; }
 #recs .rshowinfo { -webkit-flex: 1 1 0; flex: 1 1 0; min-width: 0; }
@@ -878,11 +885,25 @@ html, body {
   -webkit-justify-content: center; justify-content: center;
 }
 #rdetail .rdcard {
-  width: 760px; max-height: 640px;
+  width: 780px; max-height: 640px;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: flex-start; align-items: flex-start;
   background: #0c1116; border: 1px solid #2b3b4a; border-radius: 14px;
   padding: 22px 26px; box-sizing: border-box; overflow: hidden;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
 }
+#rdetail .rdart {
+  -webkit-flex: none; flex: none;
+  width: 240px; height: 135px; margin-right: 8px;
+  border-radius: 9px; background: #101a22; border: 1px solid #1c2833;
+  overflow: hidden;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#rdetail .rdart.hidden { display: none; }
+#rdetail .rdart img { width: 100%; height: 100%; display: block; object-fit: cover; }
+#rdetail .rdmain { -webkit-flex: 1 1 0; flex: 1 1 0; min-width: 0; }
 #rdetail .rdmeta { font-size: 14px; font-weight: 700; color: #57d9a3; }
 #rdetail .rdtitle { font-size: 26px; font-weight: 800; line-height: 1.15; color: #ffffff; margin-top: 6px; max-height: 62px; overflow: hidden; }
 #rdetail .rddetail { margin-top: 8px; font-size: 14px; color: #c3d0db; min-height: 20px; }
@@ -935,3 +956,26 @@ html, body {
 }
 #rconfirm .cfact.sel { background: #1b5643; border-color: #57d9a3; color: #ffffff; }
 #rconfirm .cfhint { margin-top: 12px; font-size: 11.5px; color: #73808d; }
+
+/* scheduler: top 70% scheduled programmes, bottom 30% one-row what's-next strip */
+#recs .schedsplit { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: -webkit-box; display: -webkit-flex; display: flex; -webkit-flex-direction: column; flex-direction: column; min-height: 0; }
+#recs .schedmain { -webkit-flex: 7 1 0; flex: 7 1 0; min-height: 0; overflow: hidden; }
+#recs .schedmain.only { -webkit-flex: 1 1 0; flex: 1 1 0; }
+#recs .schedempty { padding-top: 100px; text-align: center; color: #8fa2b2; font-size: 17px; }
+#recs .schedmain .rgcell { width: 272px; height: 156px; margin-right: 12px; margin-bottom: 10px; border-radius: 9px; }
+#recs .schedmain .rgcov { height: 84px; }
+#recs .schedmain .rgcov img.rglogo { max-width: 86px; max-height: 46px; display: block; }
+#recs .schedmain .rgcov .rginit { font-size: 30px; }
+#recs .schedmain .rgttl { padding: 5px 10px 0 10px; font-size: 14px; }
+#recs .schedmain .rgmeta { padding: 2px 10px 0 10px; font-size: 11px; }
+#recs .schedmain .rgsub { padding: 2px 10px 0 10px; font-size: 10px; }
+#recs .schednext { -webkit-flex: 3 1 0; flex: 3 1 0; min-height: 0; overflow: hidden; box-sizing: border-box; border-top: 1px solid #1e262f; padding-top: 4px; }
+#recs .schednexthead { font-size: 10.5px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #8d9aa7; height: 14px; line-height: 14px; margin-bottom: 4px; }
+#recs .schednextrow { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-align-items: flex-start; align-items: flex-start; overflow: hidden; }
+#recs .snextcell { -webkit-flex: none; flex: none; width: 180px; height: 120px; margin-right: 12px; box-sizing: border-box; background: #0c141b; border: 1px solid #1c2833; border-radius: 8px; overflow: hidden; }
+#recs .snextcov { position: relative; height: 82px; width: 100%; background: #101a22; border-bottom: 1px solid #1c2833; overflow: hidden; display: -webkit-box; display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center; }
+#recs .snextcov img.art { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; display: block; }
+#recs .snextcov img.rglogo { max-width: 100px; max-height: 48px; display: block; }
+#recs .snextcov .rginit { font-size: 28px; font-weight: 800; color: #2c465a; }
+#recs .snextttl { padding: 4px 8px 0 8px; font-size: 13px; font-weight: 700; color: #f2f6fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#recs .snextmeta { padding: 1px 8px 0 8px; font-size: 10.5px; color: #8fa2b2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

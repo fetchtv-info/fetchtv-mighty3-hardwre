@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>HDFetchRun</title>
-<link rel="stylesheet" href="/ui.css?v=41">
+<link rel="stylesheet" href="/ui.css?v=42">
 </head>
 <body>
 <!-- The page is deliberately transparent when idle: the video plane is
@@ -57,12 +57,15 @@
 
 <div id="rdetail" class="hidden">
   <div class="rdcard">
-    <div class="rdmeta" id="rd-meta"></div>
-    <div class="rdtitle" id="rd-title"></div>
-    <div class="rddetail" id="rd-detail"></div>
-    <div class="rddesc" id="rd-desc"></div>
-    <div class="rdactions" id="rd-actions"></div>
-    <div class="rdhint">left/right: action &nbsp;&middot;&nbsp; OK: select &nbsp;&middot;&nbsp; back: close</div>
+    <div class="rdart hidden" id="rd-art"></div>
+    <div class="rdmain">
+      <div class="rdmeta" id="rd-meta"></div>
+      <div class="rdtitle" id="rd-title"></div>
+      <div class="rddetail" id="rd-detail"></div>
+      <div class="rddesc" id="rd-desc"></div>
+      <div class="rdactions" id="rd-actions"></div>
+      <div class="rdhint">left/right: action &nbsp;&middot;&nbsp; OK: select &nbsp;&middot;&nbsp; back: close</div>
+    </div>
   </div>
 </div>
 
@@ -113,6 +116,6 @@
 
 <div id="msg" class="hidden"></div>
 
-<script src="/app.js?v=41"></script>
+<script src="/app.js?v=42"></script>
 </body>
 </html>
