@@ -36,6 +36,7 @@ type gridChannel struct {
 	LCN        int             `json:"lcn"`
 	Name       string          `json:"name"`
 	LCNs       []int           `json:"lcns"`
+	Source     string          `json:"source,omitempty"` // "eit" for EIT fallback
 	Programmes []gridProgramme `json:"programmes,omitempty"`
 }
 
@@ -74,7 +75,7 @@ func (h *hdhr) guideGrid(start, end int64) (out []gridChannel, minStart, maxStop
 		byID[id] = list
 	}
 
-	ids := guideIDs.channelIDs(h.guide.Path())
+	ids := h.guideChannelIDs()
 	groupLCNs := map[string][]int{}
 	for _, g := range h.channelGroups() {
 		groupLCNs[g.Key] = g.LCNs
@@ -110,9 +111,13 @@ func (h *hdhr) guideGrid(start, end int64) (out []gridChannel, minStart, maxStop
 				fallback = list
 			}
 			var hit []gridProgramme
+			isEIT := false
 			for _, p := range list {
 				if p.Stop <= start || p.Start >= end {
 					continue
+				}
+				if p.Source == "eit" {
+					isEIT = true
 				}
 				hit = append(hit, gridProgramme{
 					Title:    p.Title,
@@ -127,6 +132,9 @@ func (h *hdhr) guideGrid(start, end int64) (out []gridChannel, minStart, maxStop
 			}
 			if len(hit) > 0 {
 				gc.Programmes = hit
+				if isEIT {
+					gc.Source = "eit"
+				}
 				break
 			}
 		}

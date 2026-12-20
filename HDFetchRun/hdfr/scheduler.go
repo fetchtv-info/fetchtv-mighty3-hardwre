@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,7 +53,7 @@ type SchedEntry struct {
 	Image     string `json:"image,omitempty"`
 	Start     int64  `json:"start"`
 	Stop      int64  `json:"stop"`
-	Status    string `json:"status"` // scheduled | recording | cancelled | missed
+	Status    string `json:"status"` // scheduled | recording | cancelled | failed | missed
 	RecID     string `json:"rec_id,omitempty"`
 	CreatedAt int64  `json:"created_at"`
 	StartedAt int64  `json:"started_at,omitempty"`
@@ -72,14 +73,12 @@ type schedManager struct {
 	statePath  string
 	lastTick   int64
 	lastExpand int64
-	failAt     map[string]int64 // entry id -> next allowed start attempt
 }
 
 func newSchedManager(h *hdhr, root string) *schedManager {
 	s := &schedManager{
 		h:         h,
 		statePath: filepath.Join(root, "state", "schedules.json"),
-		failAt:    map[string]int64{},
 	}
 	s.load()
 	go s.loop()
@@ -168,7 +167,7 @@ func (h *hdhr) guideProgsForRule(rule SchedRule) []tvhProgramme {
 			}
 		}
 	}
-	ids := guideIDs.channelIDs(h.guide.Path())
+	ids := h.guideChannelIDs()
 	progs := h.programmes()
 	for _, l := range order {
 		id := ids[l]
@@ -199,16 +198,120 @@ func (s *schedManager) ruleUpcomingLocked(ruleID string, now int64) int {
 	return n
 }
 
-// expandLocked turns every series rule into scheduled entries for upcoming or
-// currently airing guide programmes not already represented by an entry.
+// schedEpRe recognises SxxEyy (any digit width, e.g. S7E3, S07E16 or the
+// date-coded S2026E1219 used by daily shows).
+var schedEpRe = regexp.MustCompile(`^[Ss](\d+)[ ._-]*[Ee](\d+)`)
+
+// episodeKey returns a stable identity for an episode so repeat airings of the
+// same episode collapse to one schedule entry. When no episode code is present
+// a non-empty subtitle is used; shows with neither are never deduped (daily
+// shows without episode metadata may legitimately air many times).
+func episodeKey(title, episode, subtitle string) string {
+	if ep := strings.TrimSpace(episode); ep != "" {
+		if m := schedEpRe.FindStringSubmatch(ep); m != nil {
+			sn, err1 := strconv.Atoi(m[1])
+			en, err2 := strconv.Atoi(m[2])
+			if err1 == nil && err2 == nil {
+				return fmt.Sprintf("S%02dE%02d", sn, en)
+			}
+		}
+		return "EP:" + strings.ToUpper(strings.Join(strings.Fields(ep), ""))
+	}
+	if sub := strings.TrimSpace(subtitle); sub != "" {
+		return "SUB:" + normShow(sub)
+	}
+	return ""
+}
+
+// dedupeEntriesLocked drops repeat scheduled airings of an episode within a
+// series rule, keeping the earliest one (or an already-recording entry). The
+// first occurrence is the one that gets recorded.
+func (s *schedManager) dedupeEntriesLocked() bool {
+	type epKey struct{ rule, ep string }
+	groups := map[epKey][]int{}
+	for i := range s.entries {
+		e := &s.entries[i]
+		if e.RuleID == "" {
+			continue
+		}
+		ek := episodeKey(e.Title, e.Episode, e.SubTitle)
+		if ek == "" {
+			continue
+		}
+		k := epKey{e.RuleID, ek}
+		groups[k] = append(groups[k], i)
+	}
+	drop := map[int]bool{}
+	for _, idxs := range groups {
+		if len(idxs) < 2 {
+			continue
+		}
+		keep := idxs[0]
+		for _, idx := range idxs[1:] {
+			if s.entries[idx].Status == "recording" {
+				keep = idx
+				break
+			}
+			if s.entries[keep].Status != "recording" && s.entries[idx].Start < s.entries[keep].Start {
+				keep = idx
+			}
+		}
+		for _, idx := range idxs {
+			if idx == keep {
+				continue
+			}
+			drop[idx] = true
+			e := s.entries[idx]
+			s.h.log.Printf("sched: dedupe rule=%s title=%q episode=%q dropped start=%d (kept start=%d)",
+				e.RuleID, e.Title, e.Episode, e.Start, s.entries[keep].Start)
+		}
+	}
+	if len(drop) == 0 {
+		return false
+	}
+	out := s.entries[:0]
+	for i, e := range s.entries {
+		if !drop[i] {
+			out = append(out, e)
+		}
+	}
+	s.entries = out
+	return true
+}
+
+// expandLocked turns every series rule into scheduled entries for upcoming
+// guide programmes not already represented by an entry. Programmes that have
+// already started are left alone: an episode picked explicitly in the guide is
+// added by Add itself, and re-adding a mid-airing repeat after a recording was
+// stopped or deleted caused a partial duplicate of S07E16 while it was still
+// on air. Repeat airings of the same episode are collapsed to the earliest
+// upcoming occurrence so a series link records each episode once.
 func (s *schedManager) expandLocked(now int64) bool {
-	changed := false
+	changed := s.dedupeEntriesLocked()
 	for i := range s.rules {
 		rule := s.rules[i]
 		hits := s.h.guideProgsForRule(rule)
+		sort.SliceStable(hits, func(a, b int) bool {
+			if hits[a].Start != hits[b].Start {
+				return hits[a].Start < hits[b].Start
+			}
+			return hits[a].Stop < hits[b].Stop
+		})
+		seenEp := map[string]bool{}
 		for _, p := range hits {
-			if p.Stop <= now || strings.TrimSpace(p.Title) == "" {
+			if p.Start <= now || p.Stop <= now || strings.TrimSpace(p.Title) == "" {
 				continue
+			}
+			epk := episodeKey(p.Title, p.Episode, p.SubTitle)
+			if epk != "" {
+				if seenEp[epk] {
+					continue
+				}
+				seenEp[epk] = true
+				// Already recorded (or recording now): skip this repeat airing.
+				if s.h.recs != nil && s.h.recs.hasEpisode(rule.ShowNorm, p.Episode, p.SubTitle) {
+					continue
+				}
 			}
 			exists := false
 			for j := range s.entries {
@@ -219,6 +322,11 @@ func (s *schedManager) expandLocked(now int64) bool {
 					break
 				}
 				if e.RuleID == rule.ID && e.Start == p.Start && e.Stop == p.Stop {
+					exists = true
+					break
+				}
+				if epk != "" && e.RuleID == rule.ID &&
+					episodeKey(e.Title, e.Episode, e.SubTitle) == epk {
 					exists = true
 					break
 				}
@@ -528,15 +636,30 @@ func (s *schedManager) tick(now int64) {
 	defer s.mu.Unlock()
 	changed := false
 
-	// Reconcile/drop completed, cancelled or missed entries.
+	// Reconcile/drop completed, cancelled or missed entries. A failed
+	// scheduled recording leaves a tombstone for the rest of that airing: the
+	// series expansion must not re-add the still-running programme and retry
+	// over and over (one attempt per airing, no tuner retry — hdpump selects
+	// the tuner and a failed tune/no-data is not fixed by another tuner).
 	out := s.entries[:0]
 	for _, e := range s.entries {
 		switch e.Status {
 		case "recording":
 			st, ok := s.h.recs.statusByID(e.RecID)
 			if !ok || st != "recording" {
-				s.h.log.Printf("sched: done id=%s rec=%s title=%q status=%s", e.ID, e.RecID, e.Title, st)
 				changed = true
+				if st == "failed" {
+					if e.Stop > 0 && now >= e.Stop {
+						s.h.log.Printf("sched: failed end id=%s rec=%s title=%q", e.ID, e.RecID, e.Title)
+						continue
+					}
+					e.Status = "failed"
+					e.Error = "recording failed"
+					s.h.log.Printf("sched: failed id=%s rec=%s title=%q (no retry)", e.ID, e.RecID, e.Title)
+					out = append(out, e)
+					continue
+				}
+				s.h.log.Printf("sched: done id=%s rec=%s title=%q status=%s", e.ID, e.RecID, e.Title, st)
 				continue
 			}
 			out = append(out, e)
@@ -547,7 +670,7 @@ func (s *schedManager) tick(now int64) {
 				continue
 			}
 			out = append(out, e)
-		case "cancelled":
+		case "cancelled", "failed":
 			if e.Stop > 0 && now >= e.Stop {
 				changed = true
 				continue
@@ -577,25 +700,35 @@ func (s *schedManager) tick(now int64) {
 		if now < e.Start-pre || now >= e.Stop {
 			continue
 		}
-		if until := s.failAt[e.ID]; until > now {
-			continue
+		// A restart can leave a series entry marked scheduled just after its
+		// episode was recorded by another run; never start a duplicate if a
+		// usable recording of the same episode already exists.
+		if e.RuleID != "" && s.h.recs != nil {
+			show := e.Show
+			if strings.TrimSpace(show) == "" {
+				show = e.Title
+			}
+			if epk := episodeKey(e.Title, e.Episode, e.SubTitle); epk != "" &&
+				s.h.recs.hasEpisode(normShow(show), e.Episode, e.SubTitle) {
+				e.Status = "cancelled"
+				e.Error = "already recorded"
+				changed = true
+				s.h.log.Printf("sched: skip already recorded id=%s lcn=%d title=%q episode=%q", e.ID, e.LCN, e.Title, e.Episode)
+				continue
+			}
 		}
 		rec, err := s.h.recs.StartScheduled(*e)
 		if err != nil {
-			s.failAt[e.ID] = now + 5
-			msg := err.Error()
-			if e.Error != msg {
-				e.Error = msg
-				changed = true
-				s.h.log.Printf("sched: start failed id=%s lcn=%d title=%q err=%v", e.ID, e.LCN, e.Title, err)
-			}
+			e.Status = "failed"
+			e.Error = err.Error()
+			changed = true
+			s.h.log.Printf("sched: start failed id=%s lcn=%d title=%q err=%v (no retry)", e.ID, e.LCN, e.Title, err)
 			continue
 		}
 		e.Status = "recording"
 		e.RecID = rec.ID
 		e.StartedAt = rec.StartedAt
 		e.Error = ""
-		delete(s.failAt, e.ID)
 		changed = true
 		s.h.log.Printf("sched: started id=%s rec=%s lcn=%d title=%q until=%d", e.ID, rec.ID, e.LCN, e.Title, rec.End)
 	}

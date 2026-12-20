@@ -182,6 +182,37 @@ func (m *recManager) saveLocked() {
 	}
 }
 
+// hasEpisode reports whether a usable recording of this show/episode already
+// exists (done, recording, stopped or interrupted). Series expansion uses it to
+// skip repeat airings of an episode that is already in the library — e.g. the
+// guide lists Outback Opal Hunters S07E16 four times across the weekend.
+// Failed attempts and recordings the user deleted do not count.
+func (m *recManager) hasEpisode(showNorm, episode, subtitle string) bool {
+	epk := episodeKey("", episode, subtitle)
+	if epk == "" || showNorm == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.recs {
+		r := &m.recs[i]
+		if r.Status == "failed" {
+			continue
+		}
+		show := r.Show
+		if strings.TrimSpace(show) == "" {
+			show = r.Title
+		}
+		if normShow(show) != showNorm {
+			continue
+		}
+		if episodeKey(show, r.Episode, r.SubTitle) == epk {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *recManager) byIDLocked(id string) *Recording {
 	for i := range m.recs {
 		if m.recs[i].ID == id {
@@ -267,7 +298,7 @@ func (h *hdhr) guideLookupForLCN(lcn int, at int64, title string) *tvhProgramme 
 			}
 		}
 	}
-	ids := guideIDs.channelIDs(h.guide.Path())
+	ids := h.guideChannelIDs()
 	progs := h.programmes()
 	var best *tvhProgramme
 	for _, l := range order {

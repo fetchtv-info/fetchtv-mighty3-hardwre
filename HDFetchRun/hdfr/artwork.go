@@ -16,6 +16,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -36,6 +37,7 @@ type artEntry struct {
 	TVMazeID  int    `json:"tvmaze_id,omitempty"`
 	File      string `json:"file,omitempty"`
 	CheckedAt int64  `json:"checked_at"`
+	Gen       int    `json:"gen,omitempty"`
 }
 
 type artStore struct {
@@ -70,15 +72,29 @@ func newArtStore(h *hdhr, root string) *artStore {
 		entries:  map[string]*artEntry{},
 		inflight: map[string]bool{},
 	}
+	dirty := false
 	if raw, err := os.ReadFile(a.idxPath); err == nil {
 		var list []*artEntry
 		if json.Unmarshal(raw, &list) == nil {
 			for _, e := range list {
 				if e != nil && e.Key != "" {
+					// Cached portrait art from before artGen 2 is re-looked-up
+					// once to pick up 16:9 TVmaze backgrounds (or compose a
+					// 16:9 card from the poster).
+					if e.Gen < artGen {
+						e.Found = false
+						e.File = ""
+						e.CheckedAt = 0
+						e.Gen = artGen
+						dirty = true
+					}
 					a.entries[e.Key] = e
 				}
 			}
 		}
+	}
+	if dirty {
+		a.saveLocked()
 	}
 	return a
 }
@@ -133,9 +149,6 @@ func (a *artStore) urlFor(name string) string {
 		// Version the URL by the cached file name so a refreshed image (e.g.
 		// switching original -> medium) is not hidden by browser cache.
 		ver = strings.TrimSuffix(e.File, filepath.Ext(e.File))
-		if len(ver) > 10 {
-			ver = ver[:10]
-		}
 	}
 	a.mu.Unlock()
 	if found {
@@ -192,9 +205,62 @@ type tvmazeResult struct {
 	Show  tvmazeShow `json:"show"`
 }
 
+type tvmazeImageRes struct {
+	URL    string `json:"url"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+type tvmazeImageDoc struct {
+	Type        string                    `json:"type"`
+	Main        bool                      `json:"main"`
+	Resolutions map[string]tvmazeImageRes `json:"resolutions"`
+}
+
+// pickBackground chooses a 16:9 TVmaze background, preferring a 1920x1080-ish
+// image over a 4K original (which is slow to download/decode on the box).
+func pickBackground(docs []tvmazeImageDoc) tvmazeImageRes {
+	var best tvmazeImageRes
+	bestScore := -1
+	for _, d := range docs {
+		if !strings.EqualFold(strings.TrimSpace(d.Type), "background") {
+			continue
+		}
+		for _, key := range []string{"original", "large", "medium"} {
+			r, ok := d.Resolutions[key]
+			if !ok || r.URL == "" || r.Width == 0 || r.Height == 0 {
+				continue
+			}
+			score := r.Width
+			switch {
+			case r.Width >= 1280 && r.Width <= 2000:
+				score = 5000 - absInt(r.Width-1920)/4
+			case r.Width > 2000:
+				score = 2000 - (r.Width-2000)/50
+			}
+			if d.Main {
+				score += 100000
+			}
+			if score > bestScore {
+				best = r
+				bestScore = score
+			}
+			break // only use the best resolution of this image
+		}
+	}
+	return best
+}
+
+func absInt(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
 func (a *artStore) fetch(name, key string) {
 	now := time.Now().Unix()
-	entry := &artEntry{Key: key, Name: name, CheckedAt: now}
+	entry := &artEntry{Key: key, Name: name, CheckedAt: now, Gen: artGen}
 	a.h.log.Printf("artwork: lookup %q", name)
 	// Network/HTTP failures are retried after 10 minutes rather than being
 	// treated as a 6-hour negative result.
@@ -246,49 +312,18 @@ func (a *artStore) fetch(name, key string) {
 		a.storeEntry(entry)
 		return
 	}
-	// Medium (TVmaze thumbnails) is plenty for our 272×224 / 164×94 / 82×44
-	// boxes and decodes far faster on the box than the multi-megapixel
-	// original, which made grid/list redraws feel sluggish.
-	imgURL := hit.Image.Medium
-	if imgURL == "" {
-		imgURL = hit.Image.Original
-	}
-	if imgURL == "" {
-		a.storeEntry(entry)
+	entry.TVMazeID = hit.ID
+	data, wideKind, retry := a.fetchWideArt(hit)
+	if data == nil {
+		if retry {
+			retryLater()
+		} else {
+			a.storeEntry(entry)
+		}
 		return
-	}
-	img, err := http.NewRequest(http.MethodGet, imgURL, nil)
-	if err != nil {
-		retryLater()
-		return
-	}
-	img.Header.Set("User-Agent", "HDFR/0.9 (FetchTV M616T)")
-	iresp, err := a.client.Do(img)
-	if err != nil {
-		a.h.log.Printf("artwork: %q image failed: %v", name, err)
-		retryLater()
-		return
-	}
-	defer iresp.Body.Close()
-	if iresp.StatusCode != http.StatusOK {
-		retryLater()
-		return
-	}
-	data, err := io.ReadAll(io.LimitReader(iresp.Body, 6<<20+1))
-	if err != nil || len(data) == 0 || len(data) > 6<<20 {
-		retryLater()
-		return
-	}
-	ext := ".jpg"
-	ct := strings.ToLower(iresp.Header.Get("Content-Type"))
-	switch {
-	case strings.Contains(ct, "png"):
-		ext = ".png"
-	case strings.Contains(ct, "webp"):
-		ext = ".webp"
 	}
 	sum := sha1.Sum([]byte(key))
-	fname := hex.EncodeToString(sum[:]) + ext
+	fname := hex.EncodeToString(sum[:]) + "-w2.jpg"
 	full := filepath.Join(a.dir, fname)
 	tmp := full + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
@@ -301,10 +336,123 @@ func (a *artStore) fetch(name, key string) {
 		return
 	}
 	entry.Found = true
-	entry.TVMazeID = hit.ID
 	entry.File = fname
-	a.h.log.Printf("artwork: %q matched tvmaze id=%d file=%s (%d bytes)", name, hit.ID, fname, len(data))
+	a.h.log.Printf("artwork: %q matched tvmaze id=%d wide=%s file=%s (%d bytes)", name, hit.ID, wideKind, fname, len(data))
 	a.storeEntry(entry)
+}
+
+// fetchWideArt returns 480x270 JPEG bytes: a TVmaze background when the show
+// has one, otherwise a composed poster card. retry=true means a transient
+// network/image failure; retry=false with nil data means no usable image.
+func (a *artStore) fetchWideArt(hit *tvmazeShow) (data []byte, kind string, retry bool) {
+	bg, retryBG := a.fetchBackground(hit)
+	if bg != nil {
+		return bg, "background", false
+	}
+	p, retryP := a.fetchPoster(hit)
+	if p != nil {
+		return p, "poster", false
+	}
+	if retryBG || retryP {
+		return nil, "", true
+	}
+	return nil, "", false
+}
+
+func (a *artStore) fetchBackground(hit *tvmazeShow) ([]byte, bool) {
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("https://api.tvmaze.com/shows/%d/images", hit.ID), nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("User-Agent", "HDFR/0.9 (FetchTV M616T)")
+	req.Header.Set("Accept", "application/json")
+	resp, err := a.client.Do(req)
+	if err != nil {
+		a.h.log.Printf("artwork: %q images failed: %v", hit.Name, err)
+		return nil, true
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		a.h.log.Printf("artwork: %q images status %s", hit.Name, resp.Status)
+		return nil, true
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, true
+	}
+	var docs []tvmazeImageDoc
+	if json.Unmarshal(raw, &docs) != nil {
+		return nil, false
+	}
+	bg := pickBackground(docs)
+	if bg.URL == "" {
+		return nil, false
+	}
+	imgReq, err := http.NewRequest(http.MethodGet, bg.URL, nil)
+	if err != nil {
+		return nil, false
+	}
+	imgReq.Header.Set("User-Agent", "HDFR/0.9 (FetchTV M616T)")
+	iresp, err := a.client.Do(imgReq)
+	if err != nil {
+		a.h.log.Printf("artwork: %q background failed: %v", hit.Name, err)
+		return nil, true
+	}
+	defer iresp.Body.Close()
+	if iresp.StatusCode != http.StatusOK {
+		return nil, true
+	}
+	bgData, err := io.ReadAll(io.LimitReader(iresp.Body, 8<<20+1))
+	if err != nil {
+		return nil, true
+	}
+	if len(bgData) == 0 || len(bgData) > 8<<20 {
+		return nil, false
+	}
+	out, err := renderBackgroundJPEG(bgData)
+	if err != nil {
+		a.h.log.Printf("artwork: %q background decode failed: %v", hit.Name, err)
+		return nil, false
+	}
+	a.h.log.Printf("artwork: %q background %dx%d", hit.Name, bg.Width, bg.Height)
+	return out, false
+}
+
+func (a *artStore) fetchPoster(hit *tvmazeShow) ([]byte, bool) {
+	imgURL := hit.Image.Medium
+	if imgURL == "" {
+		imgURL = hit.Image.Original
+	}
+	if imgURL == "" {
+		return nil, false
+	}
+	req, err := http.NewRequest(http.MethodGet, imgURL, nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("User-Agent", "HDFR/0.9 (FetchTV M616T)")
+	resp, err := a.client.Do(req)
+	if err != nil {
+		a.h.log.Printf("artwork: %q poster failed: %v", hit.Name, err)
+		return nil, true
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, true
+	}
+	pdata, err := io.ReadAll(io.LimitReader(resp.Body, 6<<20+1))
+	if err != nil {
+		return nil, true
+	}
+	if len(pdata) == 0 || len(pdata) > 6<<20 {
+		return nil, false
+	}
+	out, err := renderPosterJPEG(pdata)
+	if err != nil {
+		a.h.log.Printf("artwork: %q poster decode failed: %v", hit.Name, err)
+		return nil, false
+	}
+	return out, false
 }
 
 func (a *artStore) storeEntry(e *artEntry) {

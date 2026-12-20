@@ -21,6 +21,7 @@ type nowItem struct {
 	LCN       int    `json:"lcn"`
 	Name      string `json:"name"`
 	LCNs      []int  `json:"lcns"`
+	Source    string `json:"source,omitempty"` // "eit" when from EIT fallback
 	Title     string `json:"title,omitempty"`
 	Start     int64  `json:"start,omitempty"`
 	Stop      int64  `json:"stop,omitempty"`
@@ -58,7 +59,7 @@ func (h *hdhr) nowGuide() []nowItem {
 	chans := h.streamableChannels()
 	sort.Slice(chans, func(i, j int) bool { return chans[i].LCN < chans[j].LCN })
 
-	ids := guideIDs.channelIDs(h.guide.Path())
+	ids := h.guideChannelIDs()
 	now := time.Now().Unix()
 	byID := map[string][]tvhProgramme{}
 	for _, p := range h.programmes() {
@@ -92,6 +93,7 @@ func (h *hdhr) nowGuide() []nowItem {
 				cur, nx := nowAndNext(byID[id], now)
 				if cur != nil {
 					item.Title, item.Start, item.Stop = cur.Title, cur.Start, cur.Stop
+					item.Source = cur.Source
 					next = nx
 					break
 				}
@@ -102,6 +104,9 @@ func (h *hdhr) nowGuide() []nowItem {
 		}
 		if next != nil {
 			item.Next, item.NextStart = next.Title, next.Start
+			if item.Source == "" {
+				item.Source = next.Source
+			}
 		}
 		out = append(out, item)
 	}

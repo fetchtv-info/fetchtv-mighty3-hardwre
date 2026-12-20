@@ -191,12 +191,15 @@ func (e *eitStore) Status() EITStatus {
 	return st
 }
 
-// Loop scans on the configured interval while the guide source is EIT.
+// Loop scans on the configured interval in both guide modes: when the guide
+// source is EIT it is the guide itself; when XMLTV is active the EIT capture is
+// kept fresh as fallback data for channels whose XMLTV feed has no current or
+// upcoming programmes (e.g. LCN 97 Extra).
 func (e *eitStore) Loop() {
 	for {
 		time.Sleep(20 * time.Second)
 		cur := e.hd.cfg()
-		if cur.GuideSource != "eit" || cur.EitScanHours <= 0 {
+		if cur.EitScanHours <= 0 {
 			continue
 		}
 		if e.scanning.Load() {
