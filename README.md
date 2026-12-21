@@ -31,7 +31,8 @@ This work has been largely created using AI tooling with Human editing and overs
 
 | Document | Contents |
 |---|---|
-| [docs/01-boot-and-bolt.md](docs/01-boot-and-bolt.md) | Serial console pinout, boot chain, reaching the BOLT bootloader, its command surface, unsigned payload execution, kernel command-line handling, dumping flash |
+| [docs/01-M616T-boot-and-bolt.md](docs/01-M616T-boot-and-bolt.md) | Mighty3 Serial console pinout, boot chain, reaching the BOLT bootloader, its command surface, unsigned payload execution, kernel command-line handling, dumping flash |
+| [docs/01-M605T-boot-and-cfe.md](docs/01-M605T-boot-and-cfe.md) | Mighty2 CFE Notes from reverse engineering the binary |
 | [docs/02-storage-and-integrity.md](docs/02-storage-and-integrity.md) | eMMC partition map with offsets and mount points, boot partitions and RPMB, which regions are signature-verified and which are not, the SATA disk and its contents |
 | [docs/03-on-box-functions.md](docs/03-on-box-functions.md) | Binaries, the native `Ag_*` JavaScript surface, DVB tuner and EIT, recorder, playback, file I/O, remote key codes, clock and networking quirks — each marked tested or untested |
 | [tools/UART Console/bolt_console.py](tools/UART%20Console/bolt_console.py) | Commented Python example: interrupts the autoboot, unlocks the prompt, hands over a console |
