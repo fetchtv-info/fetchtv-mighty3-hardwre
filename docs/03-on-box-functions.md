@@ -277,6 +277,93 @@ and `.json` open, while a `.tsv` silently returns `-1`.
 |---|---|
 | `Ag_system_getModeNo` | present — not exercised |
 
+### Gen2 (Hybroad M605T, `takin.elf`) — `Ag_*` bridge inventory
+
+A different stack from the mighty3 (MIPS, Linux 2.6.37, Hybroad/yuxing `takin.elf`
+instead of `nxserver`), but the same JS shape: a `new AVPlayer()` object with
+`Ag_*` methods (~690 in total) plus `player.printf(level, str)` for logging, all
+synchronous, no wrapper required. Everything below is **present** — read from the
+vendor's own test page `/home/hybroad/share/TNI/TNI.html`, the offline gen2 SUI
+device plugin (`M605T.singleton.class.js`) and takin.elf's `Ag_` table; nothing
+here was exercised on this unit. TNI.html is the best documentation of argument
+shapes because it calls `player.Ag_*` directly, with real values:
+
+```js
+var player = new AVPlayer();
+var desc = player.Ag_textFile_open("/mnt/usb2/TNI.txt");  // fd, 0 = failure
+var ch   = player.Ag_textFile_read(desc, 1);              // one character per call
+player.Ag_textFile_close(desc);
+player.Ag_dvb_ChannelListScan("0,85800,7,0,0,0,0,0,0,0,0,0,0,0,0"); // 15 CSV fields
+player.Ag_upgrade_byURL("http://192.168.1.2/A301/…yuf");   // returns 0; poll progress
+```
+
+**DVB / tuner**
+
+| Call | Status | Notes |
+|---|---|---|
+| `Ag_dvb_getTunerMode(tuner)` | present | returns a string; TNI passes it to `Ag_dvb_init` as `type` |
+| `Ag_dvb_init(type)` | present | before a scan |
+| `Ag_dvb_Channel_GetCount(tuner)` | present | services found |
+| `Ag_dvb_deleteChannelList()` | present | destructive; TNI calls it before a scan |
+| `Ag_dvb_ChannelListScan("tuner,freq10k,symbolM,0,…")` | present | single CSV string, 15 fields; frequency unit 10 kHz, symbol rate M |
+| `Ag_dvb_ChannelListGetScanStatus(tuner)` | present | `2` = scan finished (TNI polls) |
+| `Ag_dvb_GetLogicalChannelNumberByIndex(tuner, i)` | present | |
+| `Ag_dvb_play(…)`, `Ag_dvb_stop(tuner)` | present | tuner 0–2 used by TNI |
+
+**Playback (VOD / multicast)**
+
+| Call | Status | Notes |
+|---|---|---|
+| `Ag_vod_play(url, 1)` | present | second arg `1` in TNI |
+| `Ag_vod_close()`, `Ag_vod_getType()`, `Ag_vod_setType(9)` | present | TNI's HLS path uses type `9` |
+| `Ag_multicast_play("ip:port")`, `Ag_multicast_stop()` | present | |
+
+**Upgrade**
+
+| Call | Status | Notes |
+|---|---|---|
+| `Ag_upgrade_byURL(url)` | present | returns `0` when accepted, then poll |
+| `Ag_upgrade_getUpgradePercent()` | present | numeric string, used directly as CSS width `%` |
+| `Ag_upgrade_check()`, `Ag_upgrade_getURL()` | present | |
+
+**Text file**
+
+| Call | Status | Notes |
+|---|---|---|
+| `Ag_textFile_open(path)` | present | returns fd, `0` = failure; absolute paths |
+| `Ag_textFile_read(fd, count)` | present | TNI reads 1 char per call |
+| `Ag_textFile_close(fd)` | present | |
+
+**Settings / system / network / time**
+
+| Call | Status | Notes |
+|---|---|---|
+| `Ag_settings_reset()` | present | |
+| `Ag_settings_getBrowserSize()` | present | returns e.g. `"1280x720"` |
+| `Ag_settings_setBrowserSize(1280, 720)` | present | TNI reboots if current size differs |
+| `Ag_power_reboot()` | present | |
+| `Ag_homePage_get()` | present | configured homepage |
+| `Ag_system_getSoftwareVersion()`, `Ag_system_getModuleVersion('sdk')`, `Ag_system_getSerialNum()` | present | |
+| `Ag_network_getIPAddress()`, `Ag_network_getMACAddress()`, `Ag_network_getNTPServer()`, `Ag_network_getDNSServer(1\|2)` | present | |
+| `Ag_time_getLocalTime()`, `Ag_time_setLocalTime("YYYY:MM:DD:HH:MM:SS")`, `Ag_time_sycToNTP()` | present | note the spelling `syc` |
+
+Notes:
+
+- **13 of the 37 calls TNI.html uses never appear in the gen2 SUI:** the
+  `Ag_dvb_ChannelList*` / `Ag_dvb_getTunerMode` group, `Ag_homePage_get`,
+  `Ag_network_getNTPServer`, `Ag_settings_getBrowserSize` / `setBrowserSize`,
+  `Ag_system_getModuleVersion`, `Ag_time_getLocalTime` / `setLocalTime`,
+  `Ag_upgrade_check` / `getURL`, `Ag_vod_getType`. SUI code alone understates the
+  bridge.
+- TNI reads its parameters from `/mnt/usb2/TNI.txt` (char-by-char, fields
+  delimited by `]` and `;` → `PRM[0..3]` = multicast URL, VOD URL, upgrade URL,
+  rollback URL), so pointing a DHCP homepage at it needs that file on the USB disk.
+- On load TNI calls `Ag_time_setLocalTime("1971:01:01:01:01:01")` and, if
+  `Ag_settings_getBrowserSize() != "1280x720"`, `Ag_power_reboot()` — a homepage
+  pointed at it can reboot-loop or leave the clock at 1971.
+- TNI.html can also be opened without DHCP on gen2: the takin key combination
+  `UP DOWN LEFT RIGHT SELECT` loads it.
+
 ## 3.5 Remote key events
 
 Keys arrive as DOM `keydown` with **no `key` and no `code`** field, only a vendor
