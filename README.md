@@ -5,14 +5,20 @@ without using any FetchTV resources.
 
 [Here](HDFetchRun) it is.
 
-# Fetch TV Mighty 3 (Hybroad M616T) — hardware notes
+# Fetch TV Mighty (Hybroad M616T & M605T) — hardware notes
 
 This is what started it all.
-Notes from reverse-engineering a retail **Fetch TV Mighty** set-top box, built by
-**Hybroad** and labelled **M616T**. The box is a Broadcom BCM7252S (armv7l)
-running Linux 4.1.20 with a Chromium-based UI on Broadcom Nexus middleware.
+Notes from reverse-engineering retail **Fetch TV Mighty** set-top boxes, built by
+**Hybroad**. 
 
-This work is based on firmware 3.7.12096 and BOLT bootloader 1.29.
+Devices used to form the basis of these documents:
+
+| Box | Manufacturer | Model | SoC | Bootloader | Firmware | Kernel |
+|---|---|---|---|---|---|---|
+| Mighty 3 | Hybroad | M616T | Broadcom BCM7252S | BOLT 1.29 | 3.7.12096 | 4.1.2.0 |
+| Mighty 2 | Hybroad | M605T | Broadcom BCM7231B1 | CFE 3.9.689 | 3.7.8867 | 2.6.37 |
+
+All notes are relevant to the M616T unless stated otherwise.
 
 These notes cover the hardware and firmware surface only. They do not describe
 any vendor service, account system or online API — everything documented here
