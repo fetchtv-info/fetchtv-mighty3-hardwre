@@ -274,7 +274,7 @@ func (a *artStore) fetch(name, key string) {
 		retryLater()
 		return
 	}
-	req.Header.Set("User-Agent", "HDFR/0.9 (FetchTV M616T)")
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {
@@ -364,7 +364,7 @@ func (a *artStore) fetchBackground(hit *tvmazeShow) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	req.Header.Set("User-Agent", "HDFR/0.9 (FetchTV M616T)")
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {
@@ -392,7 +392,7 @@ func (a *artStore) fetchBackground(hit *tvmazeShow) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	imgReq.Header.Set("User-Agent", "HDFR/0.9 (FetchTV M616T)")
+	imgReq.Header.Set("User-Agent", userAgent)
 	iresp, err := a.client.Do(imgReq)
 	if err != nil {
 		a.h.log.Printf("artwork: %q background failed: %v", hit.Name, err)
@@ -430,7 +430,7 @@ func (a *artStore) fetchPoster(hit *tvmazeShow) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	req.Header.Set("User-Agent", "HDFR/0.9 (FetchTV M616T)")
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := a.client.Do(req)
 	if err != nil {
 		a.h.log.Printf("artwork: %q poster failed: %v", hit.Name, err)

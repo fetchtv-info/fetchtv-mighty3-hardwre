@@ -52,10 +52,14 @@ set, in which case the multiplex is held for that long so a reconnect does not p
 
 ## Build
 
-`../build.py` compiles it with the rest of the project. To build just this component by hand, the
-compile line is the same one `build.py` uses: `arm-linux-gnueabihf-gcc` with `-nostdlib`,
-`-D_TIME_BITS=32`, `-marm -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard`, the vendor `.so` files
-passed by path, and `tools/arm-relocations.ld`. See `BUILDING.md`.
+`../build.py` compiles it with the rest of the project. The default target is the M616T
+(`arm-linux-gnueabihf-gcc`, `-nostdlib`, `-D_TIME_BITS=32`, `-marm -march=armv7-a -mfpu=vfpv3-d16
+-mfloat-abi=hard`, vendor `.so` files by path, `tools/arm-relocations.ld`). `python3 build.py --target
+m605t` builds the same source for the gen2 M605T (`mipsel-linux-gnu-gcc`, `-EL -march=mips32 -mabi=32
+-mfp32`, `-DHDFR_TARGET_M605T`, vendor uClibc libraries, `/lib/ld-uClibc.so.0`); the target switches
+the NxClient/Recpump/frontend ABI constants, tuner module offsets, callback layout, library paths,
+MAX_SESSIONS and the MIPS start-up stub. `hdfrd` starts `hdpump` directly on the gen2 (the gen3
+starts it through `/lib/ld-linux-armhf.so.3`). See `BUILDING.md`.
 
 ## Findings worth keeping
 

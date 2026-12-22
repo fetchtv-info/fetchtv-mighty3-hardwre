@@ -38,13 +38,10 @@ import (
 )
 
 const (
-	bundleMaxBytes = 64 << 20   // a bundle is ~3.5 MB; refuse anything absurd
+	bundleMaxBytes = 64 << 20 // a bundle is ~3.5 MB; refuse anything absurd
 	updateFormats  = 2
 	updateProjName = "hdfr"
 )
-
-// runtime files a bundle must contain for install.sh to work.
-var updateRequired = []string{"hdfrd", "install.sh", "nxserver", "app.js", "index.html", "ui.css"}
 
 // runtime files worth keeping before an update so it can be undone.
 var rollbackFiles = []string{"hdfrd", "hdpump", "app.js", "index.html", "ui.css", "config.json"}
@@ -59,6 +56,7 @@ type bundleFile struct {
 type bundleManifest struct {
 	Format    int                   `json:"format"`
 	Project   string                `json:"project"`
+	Target    string                `json:"target,omitempty"`
 	Version   string                `json:"version"`
 	BuiltUTC  string                `json:"built_utc"`
 	Firmware  string                `json:"firmware"`
@@ -68,32 +66,33 @@ type bundleManifest struct {
 }
 
 type checkFile struct {
-	Name   string `json:"name"`
-	MD5    string `json:"md5"`
-	Size   int64  `json:"size"`
-	Exec   bool   `json:"exec"`
-	OK     bool   `json:"ok"`
-	Note   string `json:"note,omitempty"`
+	Name string `json:"name"`
+	MD5  string `json:"md5"`
+	Size int64  `json:"size"`
+	Exec bool   `json:"exec"`
+	OK   bool   `json:"ok"`
+	Note string `json:"note,omitempty"`
 }
 
 // bundleCheck is what an uploaded bundle turned out to be.
 type bundleCheck struct {
-	File      string        `json:"file"`
-	Size      int64         `json:"size"`
-	SHA256    string        `json:"sha256"`
+	File      string         `json:"file"`
+	Size      int64          `json:"size"`
+	SHA256    string         `json:"sha256"`
 	Manifest  bundleManifest `json:"manifest"`
-	Files     []checkFile   `json:"files"`
-	TotalSize int64         `json:"total_size"`
-	Extra     []string      `json:"extra,omitempty"`   // members not in the manifest
-	Missing   []string      `json:"missing,omitempty"` // required files absent
-	Problem   string        `json:"problem,omitempty"` // non-empty: not installable
-	Warnings  []string      `json:"warnings,omitempty"` // installable, but worth knowing
-	Stage     string        `json:"-"`
-	At        time.Time     `json:"at"`
+	Files     []checkFile    `json:"files"`
+	TotalSize int64          `json:"total_size"`
+	Extra     []string       `json:"extra,omitempty"`    // members not in the manifest
+	Missing   []string       `json:"missing,omitempty"`  // required files absent
+	Problem   string         `json:"problem,omitempty"`  // non-empty: not installable
+	Warnings  []string       `json:"warnings,omitempty"` // installable, but worth knowing
+	Stage     string         `json:"-"`
+	At        time.Time      `json:"at"`
 }
 
 type backupInfo struct {
 	ID      string    `json:"id"`      // directory name: what a restore is asked for
+	Seq     int       `json:"seq"`     // order of the backup, independent of the clock
 	Version string    `json:"version"` // the build that was running
 	At      time.Time `json:"at"`
 	Files   []string  `json:"files"`   // what a restore puts back
@@ -290,6 +289,12 @@ func inspectBundle(bundlePath, stage string, runningVersion string) *bundleCheck
 	if m.Version == "" {
 		c.Problem = "the manifest has no version"
 	}
+	if m.Target != "" && m.Target != targetID {
+		c.Problem = fmt.Sprintf("bundle is for %s, this build is %s", m.Target, targetID)
+	}
+	if m.Target == "" && !allowsUntaggedBundles {
+		c.Problem = "the bundle has no target - make it with tools/make_bundle.py --target " + targetID
+	}
 	if c.Problem != "" {
 		_ = os.RemoveAll(stage)
 		return c
@@ -364,7 +369,7 @@ func inspectBundle(bundlePath, stage string, runningVersion string) *bundleCheck
 	// before the install rather than after.
 	if script, err := os.ReadFile(filepath.Join(stage, "install.sh")); err == nil {
 		text := string(script)
-		if !strings.Contains(text, "hook_unchanged") {
+		if usesNxserverHook && !strings.Contains(text, "hook_unchanged") {
 			c.Warnings = append(c.Warnings,
 				"this bundle predates the boot-hook guard: its install.sh rewrites /usr/local/bin/nxserver (the hook content is unchanged, but it remounts /usr read-write to do it)")
 		}
@@ -399,22 +404,25 @@ func md5File(path string) (string, error) {
 // snapshotCurrent copies the running files aside under their version, so the
 // previous build can be put back from the page without a bundle in hand.
 func (h *hdhr) snapshotCurrent() (*backupInfo, error) {
-	// The directory name carries the time as well as the version: reinstalling the
-	// same version (a rebuild, a test) must not overwrite the state it replaced.
+	// Identified by a sequence number rather than a timestamp: this box has no RTC,
+	// so before NTP answers the clock reads 1970 and every backup would collide on
+	// the same name. Reinstalling the same version must not overwrite the state it
+	// replaced, and a counter guarantees that whether or not time is ticking.
 	at := time.Now()
-	id := version + "-" + at.Format("20060102-150405")
-	dir := filepath.Join(h.backupsDir(), id)
-	for n := 2; ; n++ {
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
+	seq := 1
+	for {
+		if _, err := os.Stat(filepath.Join(h.backupsDir(),
+			fmt.Sprintf("%s-%d", version, seq))); os.IsNotExist(err) {
 			break
 		}
-		id = fmt.Sprintf("%s-%s-%d", version, at.Format("20060102-150405"), n)
-		dir = filepath.Join(h.backupsDir(), id)
+		seq++
 	}
+	id := fmt.Sprintf("%s-%d", version, seq)
+	dir := filepath.Join(h.backupsDir(), id)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	info := &backupInfo{ID: id, Version: version, At: at, Dir: dir}
+	info := &backupInfo{ID: id, Seq: seq, Version: version, At: at, Dir: dir}
 	for _, name := range rollbackFiles {
 		src := filepath.Join(h.root, name)
 		if _, err := os.Stat(src); err != nil {
@@ -472,6 +480,9 @@ func (h *hdhr) listBackups() []backupInfo {
 		if raw, err := os.ReadFile(filepath.Join(dir, "backup.json")); err == nil {
 			_ = json.Unmarshal(raw, &info)
 		}
+		if info.Seq == 0 {
+			info.Seq = backupSeq(e.Name())
+		}
 		info.ID, info.Dir = e.Name(), dir
 		if info.At.IsZero() {
 			if fi, err := os.Stat(dir); err == nil {
@@ -489,8 +500,27 @@ func (h *hdhr) listBackups() []backupInfo {
 		}
 		out = append(out, info)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].At.After(out[j].At) })
+	sort.Slice(out, func(i, j int) bool { return out[i].Seq > out[j].Seq })
 	return out
+}
+
+// backupSeq is the number in "<version>-<n>". Older builds named directories with a
+// timestamp ("0.9.1-20261209-080719") or the bare version; both read as 0 so they
+// sort as the oldest and are the first to be pruned.
+func backupSeq(id string) int {
+	i := strings.LastIndex(id, "-")
+	if i < 0 {
+		return 0
+	}
+	tail := id[i+1:]
+	if len(tail) >= 6 { // a timestamp fragment, not a counter
+		return 0
+	}
+	n, err := strconv.Atoi(tail)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 func copyFileKeepMode(src, dst string) error {
@@ -713,15 +743,15 @@ func (h *hdhr) handleUpdateState(w http.ResponseWriter, r *http.Request) {
 	busy, done, ok, msg := updates.busy, updates.done, updates.ok, updates.message
 	updates.mu.Unlock()
 	out := map[string]any{
-		"running":  version,
-		"busy":     busy,
-		"done":     done,
-		"ok":       ok,
-		"message":  msg,
-		"bundle":   c,
-		"backups":     h.listBackups(),
-		"backup_dir":  h.backupsDir(),
-		"progress": updates.progressLines(),
+		"running":    version,
+		"busy":       busy,
+		"done":       done,
+		"ok":         ok,
+		"message":    msg,
+		"bundle":     c,
+		"backups":    h.listBackups(),
+		"backup_dir": h.backupsDir(),
+		"progress":   updates.progressLines(),
 	}
 	if done {
 		out["log"] = tailFile(updates.log, 40)

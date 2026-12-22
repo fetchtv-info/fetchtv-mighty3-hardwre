@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <title>HDFetchRun</title>
-<link rel="stylesheet" href="/ui.css?v=49">
+<link rel="stylesheet" href="/ui.css?v=80">
 </head>
 <body>
+<div id="stage">
 <!-- The page is deliberately transparent when idle: the video plane is
      composited behind it, so nothing is drawn until a key is pressed. -->
 <div id="osd" class="hidden">
@@ -118,6 +119,7 @@
   <div class="mh">
     <div class="brand">HDFetchRun</div>
     <div class="dev" id="menu-dev"></div>
+    <div class="mspacer"></div>
     <div class="live" id="menu-live"></div>
   </div>
   <div class="tabs" id="menu-tabs"></div>
@@ -137,7 +139,8 @@
 </div>
 
 <div id="msg" class="hidden"></div>
+</div>
 
-<script src="/app.js?v=49"></script>
+<script src="/app.js?v=80"></script>
 </body>
 </html>

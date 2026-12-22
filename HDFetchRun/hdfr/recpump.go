@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -280,9 +279,7 @@ func (h *hdhr) ensureHdpump() {
 		h.log.Printf("hdpump: %v", err)
 		return
 	}
-	cmd := exec.Command("/lib/ld-linux-armhf.so.3",
-		"--library-path", "/lib:/usr/local/lib:/home/hybroad/lib", bin,
-		"--serve", port, "--warm", strconv.Itoa(h.cfg().WarmSeconds))
+	cmd := hdpumpCommand(bin, port, strconv.Itoa(h.cfg().WarmSeconds))
 	if logf, err := os.OpenFile(filepath.Join(h.root, "logs", "hdpump.log"),
 		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
 		cmd.Stdout, cmd.Stderr = logf, logf

@@ -43,3 +43,26 @@ different firmware, pull a fresh set from *that* box and rebuild.
 The tuner and player libraries (`libnexus.so`, `libnxclient.so`, `libzebra.so`) are **not** build
 inputs for the tuner sidecar: it loads them from the device at runtime by absolute path. They are
 only needed at link time if you also build components that link them directly.
+
+
+## M605T (gen2)
+
+The gen2 sidecar uses the box's uClibc 0.9.32 runtime instead of glibc. Put its files in
+`vendor/m605t/` (also excluded from Git by `vendor/*`):
+
+    libc.so.0
+    libpthread.so.0
+    libdl.so.0
+    libm.so.0
+    librt.so.0
+    ld-uClibc.so.0
+
+They live in `/lib` on the M605T and are symlinks to `libuClibc-0.9.32.so` / `libpthread-0.9.32.so`
+/ `ld-uClibc-0.9.32.so`. Copy the targets (not the symlink files) so the host directory contents are
+real ELF files:
+
+    cp -L /lib/libc.so.0 /lib/libpthread.so.0 /lib/libdl.so.0 /lib/libm.so.0 \
+          /lib/librt.so.0 /lib/ld-uClibc.so.0 /tmp/vendor-m605t/
+
+The tuner/platform libraries (`libnexus.so`, `libnxclient.so`, `libzebra.so`) again stay on the
+device and are loaded by absolute path at runtime.

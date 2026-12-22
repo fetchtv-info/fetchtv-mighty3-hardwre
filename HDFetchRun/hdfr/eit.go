@@ -36,6 +36,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -212,10 +213,15 @@ func (e *eitStore) Loop() {
 		// Decide from the persisted wall-clock status, not from in-memory
 		// timers: a daemon restart must not force a scan when the last one is
 		// still fresh.
+		now := time.Now()
 		var due bool
 		switch {
 		case lastOK.IsZero() && lastScan.IsZero():
 			due = true // never scanned
+		case lastOK.After(now.Add(time.Minute)):
+			// The persisted status is in the future: the box RTC reset to 2012
+			// on boot. Scan now so the TDT parser can set the clock.
+			due = true
 		case partial:
 			due = lastScan.IsZero() || time.Since(lastScan) >= eitPartialRetry
 		case lastOK.IsZero():
@@ -326,6 +332,7 @@ func (e *eitStore) scan(trigger string) {
 		res.PfEvents = data.pfEvents
 		res.OffsetMin = data.offsetMin
 		recs := e.buildServiceRecords(m.Freq, data, chans, progLCNs)
+		e.learnProgramsFromSDT(m.Freq, data, recs, chans)
 		evCount := 0
 		for _, r := range recs {
 			evCount += len(r.Events)
@@ -487,11 +494,54 @@ type eitMuxData struct {
 	pfEvents    int
 	events      map[int][]eitSectionEvent // service_id -> events
 	sdt         map[int]sdtService
+	nit         map[int][]int // service_id -> LCNs from NIT logical_channel_number_descriptor
 }
 
 type sdtService struct {
 	Name string
 	LCNs []int
+}
+
+// syncClockFromTDT sets the system clock from a DVB TDT (PID 0x14) section.
+// The box's RTC boots at 2012 and NTP is often unreachable; broadcast time is
+// always present on the tuned multiplex, so EIT scans can realign the clock
+// before deciding which guide events are in the future.
+var clockFromTDT atomic.Bool
+
+func parseTDTSection(sec []byte) (time.Time, bool) {
+	if len(sec) < 8 || sec[0] != 0x70 {
+		return time.Time{}, false
+	}
+	bcd := func(b byte) int { return int(b>>4)*10 + int(b&0x0f) }
+	mjd := int(sec[3])<<8 | int(sec[4])
+	hh, mm, ss := bcd(sec[5]), bcd(sec[6]), bcd(sec[7])
+	if hh > 23 || mm > 59 || ss > 59 {
+		return time.Time{}, false
+	}
+	// MJD epoch is 1858-11-17.
+	epoch := time.Date(1858, 11, 17, 0, 0, 0, 0, time.UTC)
+	return epoch.Add(time.Duration(mjd)*24*time.Hour +
+		time.Duration(hh)*time.Hour + time.Duration(mm)*time.Minute + time.Duration(ss)*time.Second), true
+}
+
+func (e *eitStore) maybeSetClockFromTDT(sec []byte) {
+	if clockFromTDT.Load() {
+		return
+	}
+	tm, ok := parseTDTSection(sec)
+	if !ok {
+		return
+	}
+	now := time.Now()
+	if diff := tm.Sub(now); diff > time.Minute || diff < -time.Minute {
+		tv := syscall.NsecToTimeval(tm.UnixNano())
+		if err := syscall.Settimeofday(&tv); err != nil {
+			e.log.Printf("eit: TDT clock sync failed: %v (broadcast %s)", err, tm.UTC().Format(time.RFC3339))
+			return
+		}
+		e.log.Printf("eit: clock set from TDT: %s (was %s)", tm.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
+	}
+	clockFromTDT.Store(true)
 }
 
 func (e *eitStore) readMux(base string, bw, freq int) (*eitMuxData, error) {
@@ -513,10 +563,12 @@ func (e *eitStore) readMux(base string, bw, freq int) (*eitMuxData, error) {
 		return nil, fmt.Errorf("pump %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 
-	data := &eitMuxData{events: map[int][]eitSectionEvent{}, sdt: map[int]sdtService{}}
+	data := &eitMuxData{events: map[int][]eitSectionEvent{}, sdt: map[int]sdtService{}, nit: map[int][]int{}}
 	deadline := time.Now().Add(eitScanSeconds * time.Second)
 	eitA := &tsSectionAssembler{pid: 0x12}
 	sdtA := &tsSectionAssembler{pid: 0x11}
+	tdtA := &tsSectionAssembler{pid: 0x14}
+	nitA := &tsSectionAssembler{pid: 0x10}
 
 	rd := bufio.NewReaderSize(resp.Body, 128*1024)
 	pkt := make([]byte, 188)
@@ -555,6 +607,14 @@ func (e *eitStore) readMux(base string, bw, freq int) (*eitMuxData, error) {
 				data.sdtSections++
 				parseSDTSection(sec, data.sdt)
 			})
+		case 0x14:
+			tdtA.packet(pkt, func(sec []byte) {
+				e.maybeSetClockFromTDT(sec)
+			})
+		case 0x10:
+			nitA.packet(pkt, func(sec []byte) {
+				parseNITSection(sec, data.nit)
+			})
 		}
 	}
 	data.seconds = int(time.Since(deadline.Add(-eitScanSeconds * time.Second)).Seconds())
@@ -577,6 +637,68 @@ func (e *eitStore) readMux(base string, bw, freq int) (*eitMuxData, error) {
 	data.offsetMin = data.offsetSec / 60
 	data.pfEvents = len(pf)
 	return data, nil
+}
+
+// learnProgramsFromSDT seeds the LCN -> program number map from the NIT's
+// logical_channel_number_descriptor. The recorder-learn pass cannot run on
+// every target (gen2's recorder path wedges), but the NIT already carries
+// exactly the service_id recpump needs for every LCN, so an EIT scan can fill
+// the map without recording anything.
+func (e *eitStore) learnProgramsFromSDT(freq int, data *eitMuxData, recs []*eitSvcRecord, chans []Channel) {
+	if e.hd == nil || e.hd.progs == nil || data == nil {
+		return
+	}
+	byLCN := map[int]bool{}
+	for _, c := range chans {
+		if c.Freq == freq {
+			byLCN[c.LCN] = true
+		}
+	}
+	// NIT logical channel descriptors are authoritative; SDT logcal descriptors
+	// and EIT-derived LCNs are only fallbacks for a service the NIT did not list.
+	// Name matching is unsafe: e.g. LCN 7 and 70 are both called "7 Adelaide".
+	bySid := map[int][]int{}
+	for sid, lcns := range data.nit {
+		bySid[sid] = append(bySid[sid], lcns...)
+	}
+	for sid, s := range data.sdt {
+		if len(bySid[sid]) == 0 {
+			bySid[sid] = append(bySid[sid], s.LCNs...)
+		}
+	}
+	for _, r := range recs {
+		if r.Sid != 0 && len(bySid[r.Sid]) == 0 {
+			bySid[r.Sid] = append(bySid[r.Sid], r.LCNs...)
+		}
+	}
+	learned, aliased, conflicts := 0, 0, 0
+	for sid, ls := range bySid {
+		seen := map[int]bool{}
+		for _, l := range ls {
+			if !byLCN[l] || seen[l] {
+				continue
+			}
+			seen[l] = true
+			lcn := strconv.Itoa(l)
+			if e.hd.progs.get(lcn) == sid {
+				continue
+			}
+			if other := e.hd.progs.learn(lcn, sid); other != "" {
+				if e.hd.freqOf(other) == freq {
+					e.hd.noteAlias(lcn, other, sid)
+					aliased++
+				} else {
+					conflicts++
+					e.log.Printf("eit: program %d for lcn %s belongs to lcn %s on another mux - left unlearned", sid, lcn, other)
+				}
+				continue
+			}
+			learned++
+		}
+	}
+	if learned+aliased+conflicts > 0 {
+		e.log.Printf("eit: programs: learned %d, alias %d, conflicts %d", learned, aliased, conflicts)
+	}
 }
 
 func (e *eitStore) buildServiceRecords(freq int, data *eitMuxData, chans []Channel, progLCNs map[int][]int) []*eitSvcRecord {
@@ -912,6 +1034,80 @@ func (a *tsSectionAssembler) packet(pkt []byte, emit func([]byte)) {
 
 // ---------- SDT (service description table) ----------------------------------
 
+// parseNITSection reads the logical_channel_number_descriptor (0x83) out of
+// the NIT actual network table (PID 0x10, table_id 0x40). Australian muxes put
+// their LCNs here rather than in the SDT, so SDT service names alone cannot
+// tell two same-named services (7 / 70 both "7 Adelaide") apart.
+func parseNITSection(sec []byte, out map[int][]int) {
+	if len(sec) < 12 || sec[0] != 0x40 || sec[1]&0x80 == 0 {
+		return
+	}
+	sectionLen := int((uint16(sec[1]&0x0f) << 8) | uint16(sec[2]))
+	if 3+sectionLen > len(sec) || sectionLen < 10 {
+		return
+	}
+	end := 3 + sectionLen - 4
+	off := 8
+	ndLen := int(be16(sec[off:off+2]) & 0x0fff)
+	off += 2
+	if off+ndLen > end {
+		return
+	}
+	parseLCNDescriptorLoop(sec[off:off+ndLen], out)
+	off += ndLen
+	if off+2 > end {
+		return
+	}
+	tsLoopLen := int(be16(sec[off:off+2]) & 0x0fff)
+	off += 2
+	if off+tsLoopLen > end {
+		tsLoopLen = end - off
+	}
+	limit := off + tsLoopLen
+	for off+6 <= limit {
+		off += 4 // transport_stream_id, original_network_id
+		tdLen := int(be16(sec[off:off+2]) & 0x0fff)
+		off += 2
+		if off+tdLen > limit {
+			break
+		}
+		parseLCNDescriptorLoop(sec[off:off+tdLen], out)
+		off += tdLen
+	}
+}
+
+func parseLCNDescriptorLoop(d []byte, out map[int][]int) {
+	for i := 0; i+2 <= len(d); {
+		tag, l := d[i], int(d[i+1])
+		i += 2
+		if i+l > len(d) {
+			return
+		}
+		p := d[i : i+l]
+		i += l
+		if tag != 0x83 {
+			continue
+		}
+		for j := 0; j+4 <= len(p); j += 4 {
+			sid := int(be16(p[j : j+2]))
+			lcn := int(be16(p[j+2:j+4]) & 0x03ff)
+			if sid == 0 || lcn == 0 {
+				continue
+			}
+			dup := false
+			for _, q := range out[sid] {
+				if q == lcn {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				out[sid] = append(out[sid], lcn)
+			}
+		}
+	}
+}
+
 func parseSDTSection(sec []byte, out map[int]sdtService) {
 	if len(sec) < 15 || sec[0] != 0x42 || sec[1]&0x80 == 0 {
 		return
@@ -957,7 +1153,7 @@ func parseSDTSection(sec []byte, out map[int]sdtService) {
 			case 0x83: // logical_channel_number_descriptor
 				for j := 0; j+4 <= len(p); j += 4 {
 					esid := int(be16(p[j : j+2]))
-					lcn := int(uint16(p[j+2]&0x7f)<<8 | uint16(p[j+3]))
+					lcn := int(be16(p[j+2:j+4]) & 0x03ff)
 					if esid == sid && lcn > 0 {
 						dup := false
 						for _, q := range s.LCNs {

@@ -5,6 +5,7 @@
     hdfrctl.py --host 10.1.1.94      menu against another box
     hdfrctl.py --action stage        scripted: stage only
     hdfrctl.py --action install --start --yes
+    hdfrctl.py --target m605t --host 192.168.50.2   gen2 M605T payload from build/m605t/
 
 `build.py` produces build/hdfr/* and build/recpump/hdpump. This script carries
 that payload to /tmp/hdfr-stage on the box, verifies every file by md5, and then
@@ -43,26 +44,37 @@ import time
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BUILD = os.path.join(ROOT, "build")
 STAGE = "/tmp/hdfr-stage"
 INSTALLED = "/root/HDFR/hdfrd"
-BACKUP = "/root/HDFR/backup/nxserver.orig"
 
-# What install.sh expects to find in the stage directory. install.sh and
-# uninstall.sh travel too: the box runs the staged copies, not an installed one.
-FILES = (
-    "hdfrd",
-    "hdpump",
-    "config.json",
-    "index.html",
-    "app.js",
-    "ui.css",
-    "ca-bundle.pem",
-    "nxserver",
-    "install.sh",
-    "uninstall.sh",
-    "harden-localrc.sh",
-)
+# Per-target payload. The default M616T keeps build/ and the gen3 launcher hook;
+# the M605T stages from build/m605t/ and ships the ramfs-aware boot page instead.
+TARGETS = {
+    "m616t": {
+        "build": os.path.join(ROOT, "build"),
+        "files": (
+            "hdfrd", "hdpump", "config.json", "index.html", "app.js", "ui.css",
+            "ca-bundle.pem", "nxserver", "install.sh", "uninstall.sh", "harden-localrc.sh",
+        ),
+        "backup": "/root/HDFR/backup/nxserver.orig",
+        "backup_label": "vendor launcher backup",
+    },
+    "m605t": {
+        "build": os.path.join(ROOT, "build", "m605t"),
+        "files": (
+            "hdfrd", "hdpump", "config.json", "index.html", "app.js", "ui.css",
+            "ca-bundle.pem", "boot.html", "boot.sh", "install.sh", "uninstall.sh",
+        ),
+        "backup": "/root/HDFR/backup/yx_config_user.ini.orig",
+        "backup_label": "vendor config backup",
+    },
+}
+
+TARGET = "m616t"
+BUILD = TARGETS[TARGET]["build"]
+BACKUP = TARGETS[TARGET]["backup"]
+BACKUP_LABEL = TARGETS[TARGET]["backup_label"]
+FILES = TARGETS[TARGET]["files"]
 
 
 class HDFRError(Exception):
@@ -93,7 +105,7 @@ def manifest() -> dict[str, str]:
     return out
 
 
-TEXT_FILES = ("install.sh", "uninstall.sh", "nxserver", "config.json", "index.html", "app.js", "ui.css")
+TEXT_FILES = ("install.sh", "uninstall.sh", "nxserver", "boot.html", "boot.sh", "config.json", "index.html", "app.js", "ui.css")
 
 
 def normalise(name: str, data: bytes) -> bytes:
@@ -333,9 +345,9 @@ def cmd_status(sh: Shell, man: dict[str, str]) -> dict:
 
 def cmd_stage(sh: Shell, man: dict[str, str], host: str, port: int, http_port: int, method: str) -> None:
     if "hdfrd" not in man:
-        raise HDFRError("build/hdfr/hdfrd is missing - run build.py first")
+        raise HDFRError(f"{os.path.relpath(BUILD, ROOT)}/hdfr/hdfrd is missing - run build.py first")
     if "install.sh" not in man:
-        raise HDFRError("build/hdfr/install.sh is missing - run build.py first")
+        raise HDFRError(f"{os.path.relpath(BUILD, ROOT)}/hdfr/install.sh is missing - run build.py first")
 
     # Text payloads are normalised before they leave: a CRLF checkout produces a
     # shell script that dies on its first line on the box ("set -u\r").
@@ -410,20 +422,22 @@ def cmd_stage(sh: Shell, man: dict[str, str], host: str, port: int, http_port: i
 
 def cmd_install(sh: Shell, man: dict[str, str], start: bool, host: str) -> None:
     if "hdfrd" not in man:
-        raise HDFRError("build/hdfr/hdfrd is missing - run build.py first")
+        raise HDFRError(f"{os.path.relpath(BUILD, ROOT)}/hdfr/hdfrd is missing - run build.py first")
     want = md5_file(man["hdfrd"])
     have = sh.probe("STAGED", f"test -r {STAGE}/hdfrd && md5sum {STAGE}/hdfrd || echo none")
     if have == "none":
         raise HDFRError(f"nothing staged in {STAGE} - run Stage (1) first")
     if have.split()[0] != want:
         raise HDFRError(
-            "the staged hdfrd does not match build/hdfr/hdfrd - stage again so the box gets this build"
+            f"the staged hdfrd does not match {os.path.relpath(BUILD, ROOT)}/hdfr/hdfrd - stage again so the box gets this build"
         )
 
     say("    running the staged install.sh")
     # Never let a remote install reboot the box: this tool starts the daemon
     # itself (--start) and a reboot would kill the session mid-stage.
-    rc, out = sh.run(f"HDFI_NOREBOOT=1 sh {STAGE}/install.sh {STAGE}", timeout=300)
+    # gen2 writes hdfrd + assets to UBIFS and syncs; allow more than the gen3
+    # timeout for the slow flash on that box.
+    rc, out = sh.run(f"HDFI_NOREBOOT=1 sh {STAGE}/install.sh {STAGE}", timeout=600)
     for line in out.replace("\r", "\n").split("\n"):
         if line.strip() and not line.startswith("sh-3.2#"):
             say("      " + line.strip())
@@ -435,7 +449,10 @@ def cmd_install(sh: Shell, man: dict[str, str], start: bool, host: str) -> None:
 
     if start:
         say("    starting the daemon now (otherwise it starts on the next boot)")
-        sh.run(f"cd /root/HDFR && setsid ./hdfrd -serve >>logs/hdfrd.log 2>&1 & echo ok", timeout=30)
+        if TARGET == "m605t":
+            sh.run("sh /root/HDFR/boot.sh >/dev/null 2>&1; echo ok", timeout=30)
+        else:
+            sh.run(f"cd /root/HDFR && setsid ./hdfrd -serve >>logs/hdfrd.log 2>&1 & echo ok", timeout=30)
         deadline = time.time() + 30
         while time.time() < deadline:
             try:
@@ -457,7 +474,7 @@ def cmd_uninstall(sh: Shell) -> None:
         raise HDFRError("HDFR does not look installed (no /root/HDFR/hdfrd) - nothing to uninstall")
     if backup != "yes":
         raise HDFRError(
-            "no launcher backup at /root/HDFR/backup/nxserver.orig - refusing, "
+            f"no {BACKUP_LABEL} at {BACKUP} - refusing, "
             "the boot hook could not be restored"
         )
 
@@ -477,7 +494,10 @@ def cmd_uninstall(sh: Shell) -> None:
     gone = sh.probe("GONE", f"test -d /root/HDFR && echo no || echo yes")
     if gone != "yes":
         raise HDFRError("/root/HDFR still exists after uninstall")
-    say("    removed /root/HDFR; the vendor launcher is back - power-cycle for a stock boot")
+    if TARGET == "m605t":
+        say("    removed /root/HDFR; the vendor homepage is back - power-cycle for a stock boot")
+    else:
+        say("    removed /root/HDFR; the vendor launcher is back - power-cycle for a stock boot")
 
 
 # --------------------------------------------------------------------------- #
@@ -498,7 +518,7 @@ def menu(sh_factory, host: str, port: int, args) -> int:
         finally:
             sh.close()
 
-        say(f"  box {host}:{port}")
+        say(f"  box {host}:{port}  target {TARGET}")
         say(f"    installed  {'yes - ' + st['version'] if st['installed'] else 'no'}")
         if not man:
             say("    build      missing - run build.py")
@@ -545,6 +565,8 @@ def menu(sh_factory, host: str, port: int, args) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--target", choices=sorted(TARGETS), default="m616t",
+                    help="device generation payload to use (default: m616t)")
     ap.add_argument("--host", default="10.1.1.126", help="box address for telnet (default 10.1.1.126)")
     ap.add_argument("--port", type=int, default=2323, help="telnet port (default 2323)")
     ap.add_argument("--action", choices=("stage", "install", "uninstall", "status"), help="run one command instead of the menu")
@@ -554,12 +576,21 @@ def main() -> int:
     ap.add_argument("--yes", action="store_true", help="do not ask before replacing or removing")
     args = ap.parse_args()
 
+    global TARGET, BUILD, BACKUP, BACKUP_LABEL, FILES
+    TARGET = args.target
+    spec = TARGETS[TARGET]
+    BUILD = spec["build"]
+    BACKUP = spec["backup"]
+    BACKUP_LABEL = spec["backup_label"]
+    FILES = spec["files"]
+
+    build_label = os.path.relpath(BUILD, ROOT)
     if not os.path.isdir(BUILD):
-        say("error: build/ does not exist - run build.py first")
+        say(f"error: {build_label}/ does not exist - run build.py --target {TARGET} first")
         return 1
 
     if not os.access(os.path.join(BUILD, "hdfr", "hdfrd"), os.R_OK):
-        say("error: build/hdfr/hdfrd is missing - run build.py first")
+        say(f"error: {build_label}/hdfr/hdfrd is missing - run build.py --target {TARGET} first")
         return 1
 
     def open_shell() -> Shell:

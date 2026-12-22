@@ -27,11 +27,6 @@ import (
 	"time"
 )
 
-// signalTuner is the module the sweep uses. Modules 2-4 are the session slots
-// and 1 belongs to the vendor's own live view, so the sweep takes the last slot
-// and skips a sweep while a viewer holds it.
-const signalTuner = 4
-
 // keepDays bounds the stored history the dashboard can offer without reading
 // every file; one day is ~600 lines.
 const keepDays = 7

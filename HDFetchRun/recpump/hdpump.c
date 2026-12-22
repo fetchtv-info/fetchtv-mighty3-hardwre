@@ -20,6 +20,21 @@
 
 #define HDPUMP_VERSION "0.5-r4recpump-20261204"
 
+/* Target platform.  The default is the FetchTV M616T (gen3); define
+ * HDFR_TARGET_M605T for the FetchTV M605T (gen2).  The source is shared across
+ * both; only the vendor ABI facts and the runtime loader paths differ. */
+#ifdef HDFR_TARGET_M605T
+#define HDPUMP_TARGET "m605t"
+/* Verified against DWARF in the gen2 box's nxserver (NxClient_* structs) and
+ * against nexus.ko / libzebra.so for the Recpump/frontend layouts. */
+#define ABI_NXCLIENT_JOIN             48
+#define ABI_NXCLIENT_ALLOC            28
+#define ABI_NXCLIENT_ALLOC_RESULTS   328
+#define ABI_NXCLIENT_CONNECT        1416
+#define ABI_FRONTEND_ACQUIRE          16
+#define ABI_FRONTEND_CAPABILITIES     51
+#else
+#define HDPUMP_TARGET "m616t"
 /* Verified against DWARF in this box's /usr/local/bin/nxserver/play (see
  * box2-artifacts/phoenixdvr-abi/nexus-abi.h). These are compile-time facts about
  * the vendor ABI, printed so a deployed binary can be matched to its header. */
@@ -29,12 +44,19 @@
 #define ABI_NXCLIENT_CONNECT        1936
 #define ABI_FRONTEND_ACQUIRE          16
 #define ABI_FRONTEND_CAPABILITIES     60
+#endif
 
+#ifdef HDFR_TARGET_M605T
+#if !defined(__mips__) || !defined(__MIPSEL__)
+#error "M605T hdpump must be built for little-endian MIPS"
+#endif
+#else
 #if !defined(__ARM_EABI__) || !defined(__ARM_PCS_VFP)
 #error "hdpump must be built for armv7 hard-float"
 #endif
 #if defined(__TIME_BITS) && __TIME_BITS != 32
 #error "hdpump must be built with the vendor time32 ABI"
+#endif
 #endif
 
 typedef struct { const char *name; int required; } sym_t;
@@ -89,10 +111,19 @@ static const char *const lib_dirs[] = {"/usr/local/lib", "/home/hybroad/lib", "/
  * libraries must be loaded RTLD_GLOBAL first — the same order the vendor's own
  * preload list uses. Search both vendor library directories; the split between
  * them differs from the reference project's single tuner-libs directory. */
+#ifdef HDFR_TARGET_M605T
+/* The gen2 image ships libpng15 and has no libadpcm; libzebra's undefined
+ * freetype/png/z/json/polar/popt symbols still need the global preload. */
+static const char *const preload[] = {
+    "libfreetype.so.6", "libpng15.so.15", "libz.so.1",
+    "libjson.so.0", "libpolar_scbt.so", "libpopt.so.0", NULL
+};
+#else
 static const char *const preload[] = {
     "libfreetype.so.6", "libpng16.so.16", "libz.so.1",
     "libjson.so.0", "libadpcm.so", "libpolar_scbt.so", "libpopt.so.0", NULL
 };
+#endif
 
 static void *open_global(const char *path) {
     void *h = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
@@ -209,12 +240,20 @@ static int probe_frontends(void) {
  *   m[0x2c/4]   == parser handle
  *   m[0x38/4]   == frequency in kHz (tune input)
  *   m[0x40/4]   == bandwidth in MHz (tune input)
- *   m[0x74/4]   == tuner entry point (must equal MXL101SF_HY_Tune) */
+ *   m[0x74/4]   == tuner entry point (must equal MXL101SF_HY_Tune)
+ * The gen2 M605T module is the same shape but its call table sits 16 bytes
+ * earlier: tuner at 0x64 (DTV_frontend_Tune loads *(m+0x64) on gen2). */
 #define FE_KIND   0
 #define FE_PARSER 0x2c
 #define FE_FREQ   0x38
 #define FE_BW     0x40
+#ifdef HDFR_TARGET_M605T
+#define FE_TUNER  0x64
+#define HDPUMP_TUNERS 3
+#else
 #define FE_TUNER  0x74
+#define HDPUMP_TUNERS 4
+#endif
 
 static int tuner_probe(unsigned freq_khz, unsigned bw, int index) {
     int (*init)(void) = NULL;
@@ -236,7 +275,7 @@ static int tuner_probe(unsigned freq_khz, unsigned bw, int index) {
 
     unsigned *m[5] = {0};
     int valid = 0;
-    for (int i = 1; i <= 4; i++) {
+    for (int i = 1; i <= HDPUMP_TUNERS; i++) {
         m[i] = module(i);
         if (!m[i]) { printf("MODULE %d NULL\n", i); continue; }
         int kind = (int)m[i][FE_KIND / 4];
@@ -245,11 +284,11 @@ static int tuner_probe(unsigned freq_khz, unsigned bw, int index) {
                i, (void *)m[i], kind, tuner_ok, (void *)m[i][FE_PARSER / 4]);
         if (kind == 1 && tuner_ok) valid++;
     }
-    printf("MODULE_PROBE valid=%d of 4\n", valid);
+    printf("MODULE_PROBE valid=%d of %d\n", valid, HDPUMP_TUNERS);
     if (!valid) { printf("HDPUMP_R1B_RESULT FAIL modules\n"); return 1; }
     if (!freq_khz) { printf("HDPUMP_R1B_RESULT PASS modules-only\n"); return 0; }
 
-    if (index < 1 || index > 4 || !m[index]) {
+    if (index < 1 || index > HDPUMP_TUNERS || !m[index]) {
         fprintf(stderr, "bad tuner index %d\n", index);
         return 64;
     }
@@ -359,6 +398,22 @@ typedef unsigned U;
 
 static void ready_cb(void *ctx, int param) { (void)ctx; (void)param; }
 
+/* Fill the Recpump data-ready callback in whatever layout this firmware's
+ * NEXUS_RecpumpSettings uses.  gen3 (M616T) takes the callback in word 1;
+ * gen2 (M605T) has the callbacks at 0x38 (function) and 0x40 (user context,
+ * both must be non-zero for NEXUS_Recpump_SetSettings to accept them). */
+static void pump_set_callbacks(void *pump, U *settings) {
+    /* Gen2's GetDefaultSettings initialises callback descriptors at 0x04,
+     * 0x10, 0x20 and 0x2c; the data-ready descriptor is the first, exactly as
+     * on gen3 (word 1 = function, word 2 = context). 0x38/0x40 are not
+     * callbacks (SetSettings treats them as tagged DMA objects). */
+    static int ready_ctx;
+    (void)pump;
+    settings[1] = (U)(uintptr_t)&ready_cb;
+    settings[2] = (U)(uintptr_t)&ready_ctx;
+    settings[3] = 0;
+}
+
 struct pidcount { unsigned pid, n; };
 
 static int capture(unsigned freq_khz, unsigned bw, unsigned secs, int index,
@@ -431,9 +486,7 @@ static int capture(unsigned freq_khz, unsigned bw, unsigned secs, int index,
     void *pump = pump_open(0xfefefefeU, os);
     if (!pump) { printf("PUMP_OPEN_FAILED\n"); return 1; }
     if (get_settings(pump, settings)) { printf("PUMP_GET_SETTINGS_FAILED\n"); return 1; }
-    settings[1] = (U)(uintptr_t)&ready_cb;
-    settings[2] = 0;
-    settings[3] = 0;
+    pump_set_callbacks(pump, settings);
     if (set_settings(pump, settings)) { printf("PUMP_SET_SETTINGS_FAILED\n"); return 1; }
 
     static const unsigned base[] = {0, 16, 17, 18, 20};
@@ -508,7 +561,11 @@ static int capture(unsigned freq_khz, unsigned bw, unsigned secs, int index,
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
+#ifdef HDFR_TARGET_M605T
+#define MAX_SESSIONS 2   /* tuner 1 stays with the vendor live view; 3 tuners total */
+#else
 #define MAX_SESSIONS 3   /* tuner 1 stays with the vendor live view */
+#endif
 #define MAX_SUBS 8
 #define RING_BYTES (512 * 1024)
 #define MAX_ES 32
@@ -1030,13 +1087,18 @@ static void session_abort(struct session *s) {
     pthread_mutex_unlock(&s->mu);
 }
 
+#define SFAIL(stage) do { \
+        fprintf(stderr, "SESSION_FAIL freq=%u stage=%s\n", s->freq, stage); \
+        session_abort(s); return NULL; \
+    } while (0)
+
 static void *session_thread(void *arg) {
     struct session *s = arg;
     unsigned *m = V.module(s->index);
-    if (!m) { session_abort(s); return NULL; }
+    if (!m) SFAIL("module");
     m[FE_FREQ / 4] = s->freq;
     m[FE_BW / 4] = s->bw;
-    if (V.tune(m)) { session_abort(s); return NULL; }
+    if (V.tune(m)) SFAIL("tune");
     int locked = 0;
     for (int i = 0; i < 6 && !locked && !s->stop; i++) {
         int v = V.lock(m);
@@ -1044,19 +1106,19 @@ static void *session_thread(void *arg) {
         else if (v < 0) break;
         else usleep(300000);
     }
-    if (!locked) { session_abort(s); return NULL; }
+    if (!locked) SFAIL("lock");
     void *parser = (void *)m[FE_PARSER / 4];
-    if (!parser || V.connect(m, parser)) { session_abort(s); return NULL; }
+    if (!parser) SFAIL("parser-null");
+    if (V.connect(m, parser)) SFAIL("connect");
 
     U os[1024] = {0}, ps[1024] = {0}, as[1024] = {0}, settings[1024] = {0};
     V.open_defaults(os); os[2] = 1024 * 1024;
     V.pid_defaults(ps); V.add_defaults(as);
     void *pump = V.pump_open(0xfefefefeU, os);
-    if (!pump) { session_abort(s); return NULL; }
+    if (!pump) SFAIL("pump_open");
     V.get_settings(pump, settings);
-    settings[1] = (U)(uintptr_t)&ready_cb;
-    settings[2] = 0; settings[3] = 0;
-    if (V.set_settings(pump, settings)) { V.pump_close(pump); session_abort(s); return NULL; }
+    pump_set_callbacks(pump, settings);
+    if (V.set_settings(pump, settings)) { V.pump_close(pump); SFAIL("set_settings"); }
 
     /* Discovery pass: PSI first, learn the PMTs, then open everything. */
     unsigned pids[96];
@@ -1064,11 +1126,10 @@ static void *session_thread(void *arg) {
     unsigned base[] = {0, 16, 17, 18, 20};
     for (unsigned i = 0; i < 5; i++) pids[np++] = base[i];
     unsigned opened = 0;
-    if (open_pids_all(parser, pump, ps, as, pids, np, &opened) || V.start(pump)) {
-        V.pump_close(pump); session_abort(s); return NULL;
-    }
+    if (open_pids_all(parser, pump, ps, as, pids, np, &opened)) { V.pump_close(pump); SFAIL("open_pids"); }
+    if (V.start(pump)) { V.pump_close(pump); SFAIL("start"); }
     unsigned char *acc = malloc(4 * 1024 * 1024);
-    if (!acc) { V.pump_close(pump); session_abort(s); return NULL; }
+    if (!acc) { V.pump_close(pump); SFAIL("malloc"); }
 
     /* Phase 1: PAT only. PMTs are not in the filter yet, so read the PAT, then
      * open the PMT pids it names. */
@@ -1082,9 +1143,10 @@ static void *session_thread(void *arg) {
     unsigned npmt = np > 5 ? np - 5 : 0;    /* PMT pids the multiplex advertises */
     V.stop(pump);
     V.remove_all(pump);
-    if (open_pids_all(parser, pump, ps, as, pids, np, &opened) || V.start(pump)) {
-        free(acc); V.pump_close(pump); session_abort(s); return NULL;
+    if (open_pids_all(parser, pump, ps, as, pids, np, &opened)) {
+        free(acc); V.pump_close(pump); SFAIL("open_pids2");
     }
+    if (V.start(pump)) { free(acc); V.pump_close(pump); SFAIL("start2"); }
 
     /* Phase 2: now the PMTs arrive, so their ES pids can be opened. Wait for
      * every PMT the PAT named, not just the first one carrying a stream. */
@@ -1100,10 +1162,10 @@ static void *session_thread(void *arg) {
     V.stop(pump);
     V.remove_all(pump);
     if (open_pids_all(parser, pump, ps, as, pids, np, &opened)) {
-        free(acc); V.pump_close(pump); session_abort(s); return NULL;
+        free(acc); V.pump_close(pump); SFAIL("open_pids3");
     }
     s->pid_limit = np >= 90;
-    if (V.start(pump)) { free(acc); V.pump_close(pump); session_abort(s); return NULL; }
+    if (V.start(pump)) { free(acc); V.pump_close(pump); SFAIL("start3"); }
     free(acc);
     s->np = (int)np;
     for (unsigned i = 0; i < np && i < 96; i++) s->pids[i] = pids[i];
@@ -1479,10 +1541,10 @@ static void http_client(int fd) {
 
     if (!strncmp(path, "/status", 7)) { send_status(fd); close(fd); return; }
 
-    unsigned pfreq = 0, pbw = 0, pindex = 4;
+    unsigned pfreq = 0, pbw = 0, pindex = HDPUMP_TUNERS;
     if (!strncmp(path, "/probe", 6)) {
         if (sscanf(path, "/probe/%u/%u/%u", &pfreq, &pbw, &pindex) < 2 ||
-            !pfreq || (pbw != 6 && pbw != 7 && pbw != 8) || pindex < 2 || pindex > 4) {
+            !pfreq || (pbw != 6 && pbw != 7 && pbw != 8) || pindex < 2 || pindex > HDPUMP_TUNERS) {
             const char *m = "HTTP/1.1 400 Bad Request\r\nContent-Length: 12\r\n\r\nbad request\n";
             send(fd, m, strlen(m), MSG_NOSIGNAL);
             close(fd);
@@ -1633,6 +1695,31 @@ static int serve(unsigned port) {
     if (!vendor_ready) { fprintf(stderr, "vendor libraries not loaded\n"); return 1; }
     int rc = V.init();
     if (rc) { fprintf(stderr, "DTV_frontend_init %d\n", rc); return 1; }
+    /* On the gen2 SDK, libzebra's DTV_frontend_init opens a parser band for
+     * each tuner and stores it at module+0x2c, but then calls
+     * DTV_frontend_ConnectParserBand with a null handle, which overwrites that
+     * slot with NULL (the gen3 call path passes the opened band straight in).
+     * Open one parser band per tuner ourselves and connect it so the module
+     * keeps a usable handle for NEXUS_PidChannel_Open. */
+#ifdef HDFR_TARGET_M605T
+    {
+        void *(*pbo)(unsigned) = NULL;
+        *(void **)(&pbo) = sym("NEXUS_ParserBand_Open");
+        if (pbo) {
+            /* Session slots are modules 2..HDPUMP_TUNERS (module 1 stays with
+             * the vendor live view), so only those need a parser band here. */
+            for (int mi = 2; mi <= HDPUMP_TUNERS; mi++) {
+                unsigned *mod = V.module(mi);
+                if (!mod) continue;
+                if (!mod[FE_PARSER / 4]) {
+                    void *h = pbo(0xfefefefeU);
+                    int cr = h ? V.connect(mod, h) : -1;
+                    fprintf(stderr, "PARSER_FIX module=%d handle=%p connect=%d\n", mi, h, cr);
+                }
+            }
+        }
+    }
+#endif
     signal(SIGPIPE, SIG_IGN);
 
     int l = socket(AF_INET, SOCK_STREAM, 0);
@@ -1655,7 +1742,7 @@ static int serve(unsigned port) {
 }
 
 int main(int argc, char **argv) {
-    printf("hdpump %s\n", HDPUMP_VERSION);
+    printf("hdpump %s (%s)\n", HDPUMP_VERSION, HDPUMP_TARGET);
     printf("ABI  join=%d alloc=%d alloc_results=%d connect=%d frontend_acquire=%d "
            "frontend_caps=%d\n",
            ABI_NXCLIENT_JOIN, ABI_NXCLIENT_ALLOC, ABI_NXCLIENT_ALLOC_RESULTS,
@@ -1676,9 +1763,16 @@ int main(int argc, char **argv) {
 
     /* Order matters: libadpcm -> libsrai resolves NEXUS_Memory_Free out of
      * libnexus, so the client libraries must be global before the codecs and
-     * the tuner library. */
+     * the tuner library. On the gen2 M605T all three live in /home/hybroad/lib
+     * and there is no libadpcm; open libnexus first because libnxclient's
+     * DT_NEEDED is libnexus.so. */
+#ifdef HDFR_TARGET_M605T
+    open_global("/home/hybroad/lib/libnexus.so");
+    open_global("/home/hybroad/lib/libnxclient.so");
+#else
     open_global("/usr/local/lib/libnxclient.so");
     open_global("/usr/local/lib/libnexus.so");
+#endif
     preload_globals();
     open_global("/home/hybroad/lib/libzebra.so");
     if (failures) { printf("\nHDPUMP_LOAD_RESULT FAIL (libraries)\n"); return 1; }
@@ -1765,9 +1859,41 @@ int main(int argc, char **argv) {
     return failures ? 1 : 0;
 }
 
-/* No Debian crt files: enter the vendor glibc 2.18 start-up path directly.
- * Copied from the reference implementation; r0 holds rtld_fini from the loader. */
+/* No Debian crt files: enter the vendor libc start-up path directly.
+ *
+ * M616T (ARM): r0 holds rtld_fini from the loader; call glibc __libc_start_main.
+ * M605T (MIPS o32/uClibc): uClibc's crt1 sets up the o32 argument block for
+ * __uClibc_main(main, argc, argv, init, fini, rtld_fini, stack_end). */
+#ifndef HDFR_TARGET_M605T
 __asm__(".text\n.global _start\n.type _start,%function\n_start:\n"
         "  mov fp, #0\n  mov lr, #0\n  pop {r1}\n  mov r2, sp\n"
         "  push {r2}\n  push {r0}\n  mov ip, #0\n  push {ip}\n"
         "  mov r3, #0\n  ldr r0, =main\n  bl __libc_start_main\n  b .\n  .ltorg\n");
+#else
+__asm__(
+    ".text\n"
+    ".globl _start\n"
+    ".type _start,@function\n"
+    ".weak _init\n"
+    ".weak _fini\n"
+    "_start:\n"
+    "  move $31, $0\n"
+    "  lui $28, %hi(_gp)\n"
+    "  addiu $28, $28, %lo(_gp)\n"
+    "  la $4, main\n"
+    "  lw $5, 0($29)\n"
+    "  addiu $6, $29, 4\n"
+    "  li $8, -8\n"
+    "  and $29, $29, $8\n"
+    "  addiu $29, $29, -32\n"
+    "  la $7, _init\n"
+    "  la $8, _fini\n"
+    "  sw $8, 16($29)\n"
+    "  sw $2, 20($29)\n"
+    "  sw $29, 24($29)\n"
+    "  jal __uClibc_main\n"
+    "  nop\n"
+    "1: b 1b\n"
+    "  nop\n"
+    ".size _start, .-_start\n");
+#endif

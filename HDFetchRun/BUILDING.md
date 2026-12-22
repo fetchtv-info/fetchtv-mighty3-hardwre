@@ -51,9 +51,10 @@ The build stops with a list of anything missing.
 ## 2. Build
 
 ```sh
-python3 build.py            # preflight, build, verify
-python3 build.py --check    # preflight only
-python3 build.py --clean    # remove build/
+python3 build.py                    # M616T (default): preflight, build, verify -> build/
+python3 build.py --target m605t     # M605T: same -> build/m605t/
+python3 build.py --check            # preflight only
+python3 build.py --clean            # remove build/
 ```
 
 What happens:
@@ -83,43 +84,112 @@ Output:
 | Variable | Use |
 |---|---|
 | `CROSS_COMPILE` | toolchain prefix, default `arm-linux-gnueabihf-` |
-| `SYSROOT` | pass `--sysroot` (only needed for an unpacked toolchain) |
+| `SYSROOT` | pass `--sysroot` (only needed for an unpacked ARM toolchain); **required** for `--target m605t` (uClibc headers) |
+| `M605T_VENDOR` | directory holding the M605T vendor libraries (default `vendor/m605t`) |
 | `GO` | path to the `go` command |
+
+
+### M605T (gen2) target
+
+The M605T uses a different vendor ABI from the M616T, so the same `hdpump.c` compiles with
+`-DHDFR_TARGET_M605T` and the daemon compiles with `-tags m605t` (3 tuners, two session slots).
+The build output goes to `build/m605t/` so both targets can coexist.
+
+Extra prerequisites:
+
+```sh
+sudo apt-get install gcc-mipsel-linux-gnu binutils-mipsel-linux-gnu
+```
+
+Six runtime files from a working M605T go in `vendor/m605t/` (see `vendor/README.md`):
+`libc.so.0 libpthread.so.0 libdl.so.0 libm.so.0 librt.so.0 ld-uClibc.so.0`.
+
+The C compiler also needs the box's uClibc 0.9.32 headers (the device image has no headers).
+Generate a sysroot once from a uClibc 0.9.32 source tree and the MIPS kernel headers, for example:
+
+```sh
+# in the uClibc 0.9.32 source tree: .config with
+#   TARGET_ARCH="mips", CONFIG_MIPS_ISA_MIPS32=y, ARCH_LITTLE_ENDIAN=y,
+#   UCLIBC_HAS_THREADS_NATIVE=y, UCLIBC_SUSV3_LEGACY=y,
+#   KERNEL_HEADERS="<mips linux headers>/include", CROSS_COMPILER_PREFIX="mipsel-linux-gnu-"
+make ARCH=mips oldconfig
+make ARCH=mips headers
+make -C extra/scripts unifdef
+SYSROOT=$HOME/toolchains/mips-sysroot
+mkdir -p "$SYSROOT/usr/include"
+sh extra/scripts/install_headers.sh include "$SYSROOT/usr/include" .
+cp -a <mips linux headers>/include/{asm,asm-generic,linux} "$SYSROOT/usr/include/"
+```
+
+Then:
+
+```sh
+SYSROOT=$HOME/toolchains/mips-sysroot python3 build.py --target m605t
+```
+
+The MIPS build links with the vendor uClibc, hard-float double-precision ABI (`-mfp32` on this
+toolchain), SysV hash tables, and `/lib/ld-uClibc.so.0`; `tools/verify-mips.py` checks the
+interpreter, NEEDED libraries, FP ABI and exported symbols the same way `verify-arm.py` does for
+the M616T.
+
+On the M605T the daemon is compiled with `-tags m605t` (tuners: 2 session slots, signal sweep on
+module 3) and starts `hdpump` directly rather than through `/lib/ld-linux-armhf.so.3`. The gen2
+rootfs is a ramfs, so only `/root` persists; the staged boot files are therefore `boot.html` and
+`boot.sh` rather than the gen3 `nxserver` wrapper:
+
+* `install.sh` copies HDFR into `/root/HDFR`, backs up `/root/yx_config_user.ini` and runs
+  `hdfrd -configure`, which points `homepage_url` at `file:///root/HDFR/boot.html`.
+* `boot.html` loads in the vendor browser on every boot, starts `boot.sh` through the takin bridge,
+  then redirects to the HTTP UI (`http://127.0.0.1:8080/ui/`).
+* `boot.sh` applies the boot-count breaker, starts `hdfrd -serve` detached and leaves the stock
+  homepage in place if anything is missing or crashes.
+* Nothing under `/usr` is modified; `/home/hybroad` is on the ramfs and resets every boot.
+* `uninstall.sh` restores `homepage_url` and removes `/root/HDFR`.
+
+Because the gen2 image has no writable resident rootfs outside `/root`, the gen3 local.rc
+partition-format hardening has no direct gen2 equivalent; the vendor `local.rc` resets on every
+boot.
 
 ## 3. Install on the box
 
-The box is a read-only-rootfs-ish appliance; HDFR installs beside the vendor's own launcher and
-removes itself cleanly. Both scripts run **on the device** as root, with the staged files copied to
-`/tmp/hdfr-stage`:
+`tools/hdfrctl.py` does the whole round trip over the box's telnet shell (port 2323, unauthenticated,
+root): it stages the build in `/tmp/hdfr-stage`, verifies every file by md5, then runs the staged
+`install.sh` or `uninstall.sh`.
 
 ```sh
-# Stage the files - run this from the HDFetchRun directory.
-# Substitute the IP of the target Set Top Box and port.
-python3 tools/hdfrctl.py -TargetHost 10.1.2.3 -TargetPort 2323
+python3 tools/hdfrctl.py                       # menu against 10.1.1.126:2323
+python3 tools/hdfrctl.py --host 10.1.1.94      # another box
+python3 tools/hdfrctl.py --action stage        # scripted
+python3 tools/hdfrctl.py --action install --start --yes
+python3 tools/hdfrctl.py --action uninstall --yes
+python3 tools/hdfrctl.py --action status
+python3 tools/hdfrctl.py --target m605t --host 192.168.50.2   # gen2 box, payload from build/m605t/
 ```
 
-The script will try to connect to the box and establish state:
+`tools/make_bundle.py` takes the same `--target m605t`; M605T bundles are written to
+`dist/hdfr-bundle-m605t-<VERSION>.tar.gz` and carry `boot.html`/`boot.sh` instead of
+`nxserver`. The manifest records the target, and `hdfrd` refuses a bundle tagged for the other
+generation (older untagged bundles are still accepted on the M616T only).
 
-```
-  box 10.1.1.94:2323
-    installed  no
-    build      10 files, hdfrd b60ac29a
-    staged     none
+The menu reports whether HDFR is installed on the box, what the local build is, and whether the
+staged copy still matches it. **Install refuses a stage that does not match `build/`**, and
+**uninstall refuses if the vendor launcher backup is missing**. Files travel either way the box can
+take them: an HTTP server here that the box pulls from (default when reachable), or the payload
+pushed through the shell as base64 (works from WSL2, whose own address the LAN cannot reach).
 
-  1 stage   2 install   3 uninstall   0 exit
-  >
-```
+`install.sh` is safe to re-run: it backs up the vendor launcher once, keeps any existing
+`config.json`, checks the daemon's own configuration, then writes the boot hook so the daemon starts
+on the next boot. `uninstall.sh` puts the vendor launcher back. Both are staged with the build and
+run on the device; nothing is installed from the host directly.
 
-Press **1** to stage the files. They will be copied over to /tmp/hdfr-stage.
-Staging will try and stand up a temporary HTTP server and pull the files from the box. If this fails, the files
-will be pushed over telnet using base64 encoding. In this case it'll take a couple of minutes.
+The tuner sidecar travels with the payload: `build.py` writes `build/recpump/hdpump`, the staging
+step copies it into `/tmp/hdfr-stage/hdpump`, and `install.sh` installs it as `/root/HDFR/hdpump`
+(or keeps an existing one if the stage has none). The daemon starts it on the first stream request,
+so it can be replaced by killing the running sidecar.
 
-To install, press **2**. The staged install script and files will be put into place after some checks
-and backup of any files it changes.
-
-Uninstall can be performed pressing **3** (files need to be staged first).
-
-**Reboot / Power Cycle** the box to start HDFR.
+If you have no telnet shell on the box, the manual path still works: copy `build/hdfr/*` and
+`build/recpump/hdpump` into `/tmp/hdfr-stage` by some other means, then run
+`sh /tmp/hdfr-stage/install.sh /tmp/hdfr-stage` as root on the device.
 
 See `hdfr/README.md` for the daemon's endpoints, configuration and on-box behaviour, and
 `recpump/README.md` for the tuner side.
@@ -132,6 +202,8 @@ The ARM cross compiler does not exist natively on Windows, so the build runs ins
 wsl --install -d Ubuntu          # once, then reboot
 # inside WSL: sudo apt-get install build-essential gcc-arm-linux-gnueabihf golang-go
 .\build.ps1                      # same flags: -Check, -Clean, -SkipVerify, -Distro <name>
+.\hdfrctl.ps1                    # stage / install / uninstall, same menu
+.\hdfrctl.ps1 -Action stage      # or scripted: -TargetHost, -TargetPort, -Start, -Yes
 ```
 
 Put the repository on the WSL filesystem (for example `\\wsl$\Ubuntu\home\you\hdfr`) rather than in

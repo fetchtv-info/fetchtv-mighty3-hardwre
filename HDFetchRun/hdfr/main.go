@@ -105,13 +105,3 @@ func configure(root, ini string) error {
 	fmt.Printf("hdfrd: homepage_url %s (%s)\n", want, map[bool]string{true: "changed", false: "already set"}[changed])
 	return nil
 }
-
-// homepageFor returns the URL the box's own browser loads. It is loopback on
-// purpose: the wrapper runs before DHCP completes, so any address-based URL
-// would be empty or stale at boot. Jellyfin reaches the same daemon over the
-// LAN address because it listens on all interfaces.
-//
-// It points at /ui/ because "/" is the transport stream (see hdhr.go).
-func homepageFor(port int) string {
-	return fmt.Sprintf("http://127.0.0.1:%d/ui/", port)
-}

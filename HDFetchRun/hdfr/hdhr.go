@@ -23,7 +23,6 @@ import (
 // URL. Everything else is optional when the tuner is added by address.
 const (
 	slotHandoverWait = 8 * time.Second        // how long a replaced slot stream gets to release its tuner
-	tunerCount       = 3                      // honest: 4 tuners, 1 left for live TV on the box
 	streamTimeout    = 30 * time.Second       // how long to wait for the page to start a recording
 	tailPollSleep    = 100 * time.Millisecond // how often to retry a read at EOF
 	firstByteWait    = 8 * time.Second        // wait for the recorder to write something

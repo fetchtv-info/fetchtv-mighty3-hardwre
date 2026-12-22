@@ -263,6 +263,8 @@ func serveHTTP(root string) error {
 		pending, last := cmds.snapshot()
 		state := map[string]any{
 			"version":               version,
+			"platform":              platformName,
+			"target":                targetID,
 			"phase":                 6,
 			"ip":                    ip,
 			"http_port":             cur.HTTPPort,
