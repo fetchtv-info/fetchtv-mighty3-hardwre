@@ -140,6 +140,12 @@ type Config struct {
 	// then newest) and then oldest unwatched until space is back above it.
 	// 0 disables auto-delete.
 	RecMinFreeGB int `json:"rec_min_free_gb"`
+
+	// TMDBAPIKey is optional: when set, artwork lookup falls back to TMDB
+	// (movies and TV) after TVmaze has no exact match. Accepts a v3 API key
+	// (32-char query key) or a v4 API Read Access Token (Bearer JWT). Entered
+	// through the LAN admin page, stored in config.json.
+	TMDBAPIKey string `json:"tmdb_api_key,omitempty"`
 }
 
 var hex8 = regexp.MustCompile(`^[0-9A-Fa-f]{8}$`)
@@ -329,6 +335,16 @@ func (c Config) validate() error {
 	}
 	if c.WeakSignalThreshold < 0 || c.WeakSignalThreshold > 1000 {
 		return fmt.Errorf("weak_signal_threshold %d must be 0..1000", c.WeakSignalThreshold)
+	}
+	if c.TMDBAPIKey != "" {
+		if len(c.TMDBAPIKey) > 512 {
+			return errors.New("tmdb_api_key is too long")
+		}
+		for _, r := range c.TMDBAPIKey {
+			if r <= 32 || r > 126 {
+				return errors.New("tmdb_api_key contains invalid characters")
+			}
+		}
 	}
 	return nil
 }

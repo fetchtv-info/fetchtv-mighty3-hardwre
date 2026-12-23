@@ -1511,20 +1511,41 @@
     return groups;
   }
 
+  /* Columns are whatever fits the actual grid (the page is 1920 wide, so the
+     272 px cards + 12 px gaps give 6 across). Keep navigation and the visible
+     window in step with the layout instead of assuming 4. */
+  function gridColsFor(el, fallback) {
+    var w = 0, cw = 0, gap = 12;
+    if (el && el.clientWidth) { w = el.clientWidth; }
+    var cell = el && el.querySelector ? el.querySelector(".rgcell") : null;
+    if (cell && cell.offsetWidth) { cw = cell.offsetWidth; }
+    if (!cw) { cw = 272; }
+    if (!w) { w = 1788; }
+    var cols = Math.floor((w + gap) / (cw + gap));
+    if (cols < 1) { cols = fallback || 4; }
+    return cols;
+  }
+
+  function recsGridCols() {
+    var el = document.querySelector("#r-body .rgrid") || document.querySelector("#r-body .schedmain") || $("r-body");
+    return gridColsFor(el, 6);
+  }
+
   function recsKeepVisible() {
     var n = recUi.rows.length;
     if (!n) { recUi.sel = 0; recUi.top = 0; return; }
     if (recUi.sel < 0) { recUi.sel = 0; }
     if (recUi.sel >= n) { recUi.sel = n - 1; }
     if (recUi.view === "grid") {
-      var row = Math.floor(recUi.sel / 4);
-      var topRow = Math.floor(recUi.top / 4);
+      var cols = recsGridCols();
+      var row = Math.floor(recUi.sel / cols);
+      var topRow = Math.floor(recUi.top / cols);
       if (row < topRow) { topRow = row; }
       if (row >= topRow + 2) { topRow = row - 1; }
-      var maxTop = Math.max(0, Math.ceil(n / 4) - 2);
+      var maxTop = Math.max(0, Math.ceil(n / cols) - 2);
       if (topRow > maxTop) { topRow = maxTop; }
       if (topRow < 0) { topRow = 0; }
-      recUi.top = topRow * 4;
+      recUi.top = topRow * cols;
     } else {
       if (recUi.sel < recUi.top) { recUi.top = recUi.sel; }
       if (recUi.sel >= recUi.top + 6) { recUi.top = recUi.sel - 5; }
@@ -1983,7 +2004,7 @@
     }
     if (recUi.view === "grid") {
       var wrap = el("div", "rgrid");
-      var end = Math.min(recUi.rows.length, recUi.top + 8);
+      var end = Math.min(recUi.rows.length, recUi.top + 2 * recsGridCols());
       for (var i = recUi.top; i < end; i++) {
         wrap.appendChild(renderRecGridCell(recUi.rows[i], i === recUi.sel));
       }
@@ -2086,7 +2107,7 @@
   function recsGridMove(dx, dy) {
     var n = recUi.rows.length;
     if (!n) { return; }
-    var cols = 4;
+    var cols = recsGridCols();
     var idx = recUi.sel, col = idx % cols, row = Math.floor(idx / cols);
     var oldTop = recUi.top;
     if (dx) {
@@ -2593,20 +2614,26 @@
 
   function schedListVisible() { return 4; }
 
+  function schedGridCols() {
+    var el = document.querySelector("#r-body .schedmain .rgrid") || document.querySelector("#r-body .schedmain") || $("r-body");
+    return gridColsFor(el, 4);
+  }
+
   function schedKeepVisible() {
     var n = schedUi.rows.length;
     if (!n) { schedUi.sel = 0; schedUi.top = 0; return; }
     if (schedUi.sel < 0) { schedUi.sel = 0; }
     if (schedUi.sel >= n) { schedUi.sel = n - 1; }
     if (schedUi.view === "grid") {
-      var row = Math.floor(schedUi.sel / 4);
-      var topRow = Math.floor(schedUi.top / 4);
+      var cols = schedGridCols();
+      var row = Math.floor(schedUi.sel / cols);
+      var topRow = Math.floor(schedUi.top / cols);
       if (row < topRow) { topRow = row; }
       if (row >= topRow + 2) { topRow = row - 1; }
-      var maxTop = Math.max(0, Math.ceil(n / 4) - 2);
+      var maxTop = Math.max(0, Math.ceil(n / cols) - 2);
       if (topRow > maxTop) { topRow = maxTop; }
       if (topRow < 0) { topRow = 0; }
-      schedUi.top = topRow * 4;
+      schedUi.top = topRow * cols;
     } else {
       var vis = schedListVisible();
       if (schedUi.sel < schedUi.top) { schedUi.top = schedUi.sel; }
@@ -2819,7 +2846,7 @@
       main.appendChild(el("div", "schedempty", msg));
     } else if (schedUi.view === "grid") {
       var wrap = el("div", "rgrid");
-      var end = Math.min(schedUi.rows.length, schedUi.top + 8);
+      var end = Math.min(schedUi.rows.length, schedUi.top + 2 * schedGridCols());
       for (var i = schedUi.top; i < end; i++) {
         wrap.appendChild(renderSchedGridCell(schedUi.rows[i], i === schedUi.sel));
       }
@@ -2933,7 +2960,7 @@
   function schedGridMove(dx, dy) {
     var n = schedUi.rows.length;
     if (!n) { return; }
-    var cols = 4;
+    var cols = schedGridCols();
     var idx = schedUi.sel, col = idx % cols, row = Math.floor(idx / cols);
     var oldTop = schedUi.top;
     if (dx) {
@@ -3180,13 +3207,13 @@
 
   /* ---------- on-box guide (GUIDE key) ---------------------------------- */
 
-  /* 1920 stage - 2*24 padding - 224 channel column - 8 gap = 1640 lane.
+  /* 1920 stage - 2*24 padding - 460 channel column - 8 gap = 1404 lane.
      On the gen2 box (1280x720) the guide is drawn as a native unscaled
      overlay instead of inside the scaled #stage, so its pixels are 2/3 size
      and arrow repaints don't rasterise the whole transformed stage. */
   var G_NATIVE = ((window.innerWidth || 1920) < 1600 && (window.innerHeight || 1080) < 900);
-  var G_CHW = G_NATIVE ? 149 : 224, G_GAP = G_NATIVE ? 5 : 8, G_VIS = 6;
-  var G_LANEW = G_NATIVE ? 1093 : 1640, G_SPAN = 10800, G_STEP = 1800;
+  var G_CHW = G_NATIVE ? 310 : 460, G_GAP = G_NATIVE ? 5 : 8, G_VIS = 6;
+  var G_LANEW = G_NATIVE ? 933 : 1404, G_SPAN = 10800, G_STEP = 1800;
 
   function guideViewingChannel() { return channels[idx] ? channels[idx].lcn : 0; }
 
@@ -3536,9 +3563,31 @@
     if (changed) { guideFetch(); } else { guideRefresh(); }
   }
 
+  function artURLFor(title) {
+    title = String(title || "").replace(/^\s+|\s+$/g, "");
+    if (!title) { return ""; }
+    /* r=2 busts browsers that cached the 0.9.24-0.9.30 generated SVG under the
+       unversioned URL with a 24h max-age before the real lookup finished. */
+    return "/api/artwork?show=" + encodeURIComponent(title) + "&r=2";
+  }
+
   function renderProgPop() {
     var row = gd.popRow, p = gd.popProg;
     if (!row || !p) { return; }
+    var aw = $("gp-art-wrap"), ai = $("gp-art");
+    var aurl = artURLFor(p.title);
+    if (aurl) {
+      if (ai.getAttribute("data-src") !== aurl) {
+        aw.className = "gpart";
+        ai.onload = function () { aw.className = "gpart"; };
+        ai.onerror = function () { aw.className = "gpart hidden"; };
+        ai.setAttribute("data-src", aurl);
+        ai.src = aurl;
+      }
+    } else {
+      aw.className = "gpart hidden";
+      ai.removeAttribute("data-src");
+    }
     $("gp-meta").textContent = "CH " + row.lcn + (row.source === "eit" ? " (EIT)" : "") + " \u00b7 " + (row.name || "") +
       "  \u00b7  " + localDateLabel(p.start) + "  \u00b7  " +
       localClock(p.start) + " \u2013 " + localClock(p.stop);
@@ -4236,7 +4285,7 @@
       val.appendChild(el("div", "mono", has ? (v.strength / 10).toFixed(0) + "%" : "\u2014"));
       val.appendChild(el("div", "sub", has && v.quality >= 0 ? "q " + v.quality : ""));
       r.appendChild(val);
-      if (live) { r.className = "sigrow live"; }
+      if (live) { r.className = "sigrow islive"; }
       wrap.appendChild(r);
     }
     body.appendChild(wrap);
@@ -5981,6 +6030,14 @@
     }
     if (!infoUi.view) {
       var nowSec = Math.floor(Date.now() / 1000);
+      var ipArt = el("div", "ip-art hidden"), ipArtImg = document.createElement("img");
+      ipArtImg.alt = "";
+      ipArtImg.onload = function () { ipArt.className = "ip-art"; };
+      ipArtImg.onerror = function () { ipArt.className = "ip-art hidden"; };
+      ipArt.appendChild(ipArtImg);
+      var ipArtURL = artURLFor(d.title);
+      if (ipArtURL) { ipArtImg.src = ipArtURL; }
+      body.appendChild(ipArt);
       body.appendChild(el("div", "ip-title", d.title || "No programme guide information"));
       var m = el("div", "ip-meta");
       if (d.start && d.stop) {
@@ -6629,7 +6686,10 @@
       }
       var sgrid = (schedUi.view === "grid");
       if (kc === K.UP) {
-        if ((sgrid && schedUi.sel < 4) || (!sgrid && schedUi.sel === 0)) {
+        if (sgrid && schedUi.sel < schedGridCols()) {
+          schedUi.focus = "opts"; schedUi.opt = 0; renderScheduler(); log("sched: focus opts"); return;
+        }
+        if (!sgrid && schedUi.sel === 0) {
           schedUi.focus = "opts"; schedUi.opt = 0; renderScheduler(); log("sched: focus opts"); return;
         }
         if (sgrid) { schedGridMove(0, -1); } else { schedMove(-1); }
@@ -6687,7 +6747,10 @@
       }
       var grid = (recUi.view === "grid");
       if (kc === K.UP) {
-        if ((grid && recUi.sel < 4) || (!grid && recUi.sel === 0)) {
+        if (grid && recUi.sel < recsGridCols()) {
+          recUi.focus = "opts"; recUi.opt = 0; renderRecOpts(); renderRecFoot(); recBodySig = recBodySignature(); log("recs: focus opts"); return;
+        }
+        if (!grid && recUi.sel === 0) {
           recUi.focus = "opts"; recUi.opt = 0; renderRecOpts(); renderRecFoot(); recBodySig = recBodySignature(); log("recs: focus opts"); return;
         }
         if (grid) { recsGridMove(0, -1); } else { recsMove(-1); }

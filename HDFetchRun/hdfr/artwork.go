@@ -35,6 +35,7 @@ type artEntry struct {
 	Name      string `json:"name"`
 	Found     bool   `json:"found"`
 	TVMazeID  int    `json:"tvmaze_id,omitempty"`
+	TMDBID    int    `json:"tmdb_id,omitempty"`
 	File      string `json:"file,omitempty"`
 	CheckedAt int64  `json:"checked_at"`
 	Gen       int    `json:"gen,omitempty"`
@@ -155,7 +156,19 @@ func (a *artStore) urlFor(name string) string {
 		return "/api/artwork?show=" + url.QueryEscape(name) + "&v=" + ver
 	}
 	a.ensure(name)
-	return ""
+	// No cached TVmaze image (yet, or at all): use the deterministic seeded
+	// card. If the lookup later succeeds, urlFor starts returning the real
+	// artwork URL with its &v=... version and the page picks it up.
+	return "/api/artwork?show=" + url.QueryEscape(name) + "&gen=1"
+}
+
+func serveGeneratedArt(w http.ResponseWriter, name string) {
+	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+	// Never cache the generated placeholder: a lookup may complete a moment
+	// later and the same URL should then return the real cached JPEG.
+	w.Header().Set("Cache-Control", "no-store, max-age=0")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(generatedArtSVG(name))
 }
 
 func (a *artStore) ensure(name string) {
@@ -258,6 +271,43 @@ func absInt(n int) int {
 	return n
 }
 
+func (a *artStore) saveArtFile(name, key string, entry *artEntry, data []byte) bool {
+	sum := sha1.Sum([]byte(key))
+	fname := hex.EncodeToString(sum[:]) + "-w2.jpg"
+	full := filepath.Join(a.dir, fname)
+	tmp := full + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		a.h.log.Printf("artwork: %q write failed: %v", name, err)
+		return false
+	}
+	if err := os.Rename(tmp, full); err != nil {
+		return false
+	}
+	entry.Found = true
+	entry.File = fname
+	a.storeEntry(entry)
+	return true
+}
+
+// invalidateMisses forgets cached negative results so the next lookup can try
+// a newly configured artwork source (TMDB) for shows that previously fell back
+// to generated art. Positive cached artwork is kept.
+func (a *artStore) invalidateMisses() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for k, e := range a.entries {
+		if e == nil || !e.Found || e.File == "" {
+			delete(a.entries, k)
+			n++
+		}
+	}
+	if n > 0 {
+		a.saveLocked()
+	}
+	return n
+}
+
 func (a *artStore) fetch(name, key string) {
 	now := time.Now().Unix()
 	entry := &artEntry{Key: key, Name: name, CheckedAt: now, Gen: artGen}
@@ -269,75 +319,89 @@ func (a *artStore) fetch(name, key string) {
 		a.storeEntry(entry)
 	}
 
+	tvmazeTransient := false
 	req, err := http.NewRequest(http.MethodGet, tvmazeSearch+url.QueryEscape(name), nil)
 	if err != nil {
-		retryLater()
-		return
-	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Accept", "application/json")
-	resp, err := a.client.Do(req)
-	if err != nil {
-		a.h.log.Printf("artwork: %q search failed: %v", name, err)
-		retryLater()
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		a.h.log.Printf("artwork: %q search status %s", name, resp.Status)
-		retryLater()
-		return
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		retryLater()
-		return
-	}
-	var results []tvmazeResult
-	if err := json.Unmarshal(raw, &results); err != nil {
-		a.h.log.Printf("artwork: %q bad json: %v", name, err)
-		retryLater()
-		return
-	}
-	target := normShow(name)
-	var hit *tvmazeShow
-	for i := range results {
-		if normShow(results[i].Show.Name) == target {
-			hit = &results[i].Show
-			break
+		tvmazeTransient = true
+	} else {
+		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Accept", "application/json")
+		resp, err := a.client.Do(req)
+		if err != nil {
+			a.h.log.Printf("artwork: %q search failed: %v", name, err)
+			tvmazeTransient = true
+		} else {
+			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				a.h.log.Printf("artwork: %q search status %s", name, resp.Status)
+				tvmazeTransient = true
+			} else if rerr != nil {
+				tvmazeTransient = true
+			} else {
+				var results []tvmazeResult
+				if jerr := json.Unmarshal(raw, &results); jerr != nil {
+					a.h.log.Printf("artwork: %q bad json: %v", name, jerr)
+					tvmazeTransient = true
+				} else {
+					target := normShow(name)
+					var hit *tvmazeShow
+					for i := range results {
+						if normShow(results[i].Show.Name) == target {
+							hit = &results[i].Show
+							break
+						}
+					}
+					if hit != nil && hit.Image != nil {
+						entry.TVMazeID = hit.ID
+						data, wideKind, retry := a.fetchWideArt(hit)
+						if data != nil {
+							if a.saveArtFile(name, key, entry, data) {
+								a.h.log.Printf("artwork: %q matched tvmaze id=%d wide=%s file=%s (%d bytes)", name, hit.ID, wideKind, entry.File, len(data))
+								return
+							}
+							retryLater()
+							return
+						}
+						if retry {
+							tvmazeTransient = true
+						} else {
+							a.h.log.Printf("artwork: %q tvmaze id=%d had no usable image", name, hit.ID)
+						}
+					} else if hit == nil {
+						a.h.log.Printf("artwork: %q no exact match (%d results)", name, len(results))
+					} else {
+						a.h.log.Printf("artwork: %q tvmaze id=%d has no image", name, hit.ID)
+					}
+				}
+			}
 		}
 	}
-	if hit == nil || hit.Image == nil {
-		a.h.log.Printf("artwork: %q no exact match (%d results)", name, len(results))
-		a.storeEntry(entry)
-		return
-	}
-	entry.TVMazeID = hit.ID
-	data, wideKind, retry := a.fetchWideArt(hit)
-	if data == nil {
+
+	// TVmaze is TV-only and some films/specials have no entry. When the
+	// operator has supplied a TMDB key, try that before settling on the
+	// generated card.
+	if tk := strings.TrimSpace(a.h.cfg().TMDBAPIKey); tk != "" {
+		data, id, media, wideKind, retry := a.fetchTMDBArt(name, tk)
+		if data != nil {
+			entry.TMDBID = id
+			if a.saveArtFile(name, key, entry, data) {
+				a.h.log.Printf("artwork: %q matched tmdb %s id=%d wide=%s file=%s (%d bytes)", name, media, id, wideKind, entry.File, len(data))
+				return
+			}
+			retryLater()
+			return
+		}
 		if retry {
 			retryLater()
-		} else {
-			a.storeEntry(entry)
+			return
 		}
-		return
 	}
-	sum := sha1.Sum([]byte(key))
-	fname := hex.EncodeToString(sum[:]) + "-w2.jpg"
-	full := filepath.Join(a.dir, fname)
-	tmp := full + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		a.h.log.Printf("artwork: %q write failed: %v", name, err)
+
+	if tvmazeTransient {
 		retryLater()
 		return
 	}
-	if err := os.Rename(tmp, full); err != nil {
-		retryLater()
-		return
-	}
-	entry.Found = true
-	entry.File = fname
-	a.h.log.Printf("artwork: %q matched tvmaze id=%d wide=%s file=%s (%d bytes)", name, hit.ID, wideKind, fname, len(data))
 	a.storeEntry(entry)
 }
 
@@ -489,14 +553,16 @@ func (h *hdhr) registerArtwork(mux *http.ServeMux) {
 		}
 		e := h.art.lookup(name)
 		if e == nil || !e.Found || e.File == "" {
-			// Trigger a background lookup on an explicit request too.
+			// Trigger a background lookup on an explicit request too, but
+			// answer immediately with the seeded artwork so an offline box
+			// (or a show the feed does not know) still has a cover.
 			h.art.ensure(name)
-			http.NotFound(w, r)
+			serveGeneratedArt(w, name)
 			return
 		}
 		full := filepath.Join(h.art.dir, filepath.Base(e.File))
 		if _, err := os.Stat(full); err != nil {
-			http.NotFound(w, r)
+			serveGeneratedArt(w, name)
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=86400")

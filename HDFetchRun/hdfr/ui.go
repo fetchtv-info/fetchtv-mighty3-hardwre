@@ -10,9 +10,11 @@ package main
 import (
 	_ "embed"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -55,6 +57,9 @@ func startUI(hd *hdhr, log *Logger, started time.Time, sig *signalStore) {
 	})
 	mux.HandleFunc("/api/ui/lcn", func(w http.ResponseWriter, r *http.Request) {
 		hd.handleUILCN(w, r)
+	})
+	mux.HandleFunc("/api/ui/artwork", func(w http.ResponseWriter, r *http.Request) {
+		hd.handleUIArtwork(w, r)
 	})
 	mux.HandleFunc("/api/ui/radio-off", func(w http.ResponseWriter, r *http.Request) {
 		hd.handleUIRadioOff(w, r)
@@ -99,29 +104,39 @@ func (h *hdhr) uiState(started time.Time) map[string]any {
 	if h.audio != nil {
 		unrecordable = h.audio.list()
 	}
+	tmdbKey := strings.TrimSpace(cur.TMDBAPIKey)
+	tmdbHint := ""
+	if tmdbKey != "" {
+		tmdbHint = "configured"
+		if len(tmdbKey) > 4 {
+			tmdbHint = "ends " + tmdbKey[len(tmdbKey)-4:]
+		}
+	}
 	return map[string]any{
-		"version":       version,
-		"ip":            ip,
-		"http_port":     cur.HTTPPort,
-		"ui_port":       cur.UIPort,
-		"friendly_name": cur.FriendlyName,
-		"device_id":     cur.DeviceID,
-		"uptime_s":      int(time.Since(started).Seconds()),
-		"last_report":   last,
-		"streams":       h.activeStreams(),
-		"slots":         h.slotsInfo(),
-		"tuner_warning": h.tunerWarningText(),
-		"viewing_lcn":   h.viewingInfo(),
-		"pvr_free_gb":   pvrFreeGB(),
-		"pvr_low":       pvrLow(cur.MinFreeGB),
-		"unrecordable":  unrecordable,
-		"config_error":  h.cfgError(),
-		"guide_offset":  cur.GuideOffset,
-		"engine":        engineName(cur.StreamSource),
-		"groups":        groups,
-		"enabled":       enabled,
-		"learn":         h.learnSnapshot(),
+		"version":          version,
+		"ip":               ip,
+		"http_port":        cur.HTTPPort,
+		"ui_port":          cur.UIPort,
+		"friendly_name":    cur.FriendlyName,
+		"device_id":        cur.DeviceID,
+		"uptime_s":         int(time.Since(started).Seconds()),
+		"last_report":      last,
+		"streams":          h.activeStreams(),
+		"slots":            h.slotsInfo(),
+		"tuner_warning":    h.tunerWarningText(),
+		"viewing_lcn":      h.viewingInfo(),
+		"pvr_free_gb":      pvrFreeGB(),
+		"pvr_low":          pvrLow(cur.MinFreeGB),
+		"unrecordable":     unrecordable,
+		"config_error":     h.cfgError(),
+		"guide_offset":     cur.GuideOffset,
+		"engine":           engineName(cur.StreamSource),
+		"groups":           groups,
+		"enabled":          enabled,
+		"learn":            h.learnSnapshot(),
 		"recorder_streams": h.recorderStreams(),
+		"tmdb_key_set":     tmdbKey != "",
+		"tmdb_key_hint":    tmdbHint,
 	}
 }
 
@@ -188,6 +203,60 @@ func (h *hdhr) handleUILCN(w http.ResponseWriter, r *http.Request) {
 	}
 	h.log.Printf("ui: %d lcn change(s) saved to state/%s", len(req.Changes), lcnOverridesName)
 	writeJSON(w, map[string]any{"ok": true, "enabled": h.enabledCount()})
+}
+
+func (h *hdhr) handleUIArtwork(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		TMDBAPIKey *string `json:"tmdb_api_key"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
+		http.Error(w, "bad json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.TMDBAPIKey == nil {
+		http.Error(w, "tmdb_api_key required (empty string clears)", http.StatusBadRequest)
+		return
+	}
+	nextKey := strings.TrimSpace(*req.TMDBAPIKey)
+	cur := h.cfg()
+	oldKey := strings.TrimSpace(cur.TMDBAPIKey)
+	if nextKey == oldKey {
+		tmdbHint := ""
+		if nextKey != "" {
+			tmdbHint = "configured"
+			if len(nextKey) > 4 {
+				tmdbHint = "ends " + nextKey[len(nextKey)-4:]
+			}
+		}
+		writeJSON(w, map[string]any{"ok": true, "tmdb_key_set": nextKey != "", "tmdb_key_hint": tmdbHint, "retried": 0})
+		return
+	}
+	cur.TMDBAPIKey = nextKey
+	if err := saveConfig(h.cfgPath, cur); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	retried := 0
+	if h.art != nil && nextKey != "" {
+		retried = h.art.invalidateMisses()
+	}
+	state := "cleared"
+	if nextKey != "" {
+		state = "saved"
+	}
+	h.log.Printf("ui: TMDB API key %s; %d cached miss(es) will be looked up again", state, retried)
+	tmdbHint := ""
+	if nextKey != "" {
+		tmdbHint = "configured"
+		if len(nextKey) > 4 {
+			tmdbHint = "ends " + nextKey[len(nextKey)-4:]
+		}
+	}
+	writeJSON(w, map[string]any{"ok": true, "tmdb_key_set": nextKey != "", "tmdb_key_hint": tmdbHint, "retried": retried})
 }
 
 func (h *hdhr) handleUIRadioOff(w http.ResponseWriter, r *http.Request) {

@@ -74,6 +74,7 @@
   button.ghost:hover{color:var(--fg)}
   button.ghost.small{padding:5px 12px;font-size:13px}
   input[type=search]{flex:1;max-width:280px;border:1px solid var(--line);background:#fff;border-radius:9px;padding:9px 12px;font:inherit}
+  input[type=password]{flex:1;max-width:520px;border:1px solid var(--line);background:#fff;border-radius:9px;padding:9px 12px;font:inherit;font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:13px}
   .counter{margin-left:auto;color:var(--dim);font-size:14px}
   .counter b{color:var(--fg)}
   table{width:100%;border-collapse:collapse;table-layout:fixed;background:#fff;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
@@ -127,6 +128,7 @@
 <nav>
   <button class="on" data-go="status">Status</button>
   <button data-go="editor">LCN Editor</button>
+  <button data-go="artwork">Artwork</button>
   <button data-go="software">Software</button>
 </nav>
 
@@ -193,6 +195,22 @@
   </div>
 </section>
 
+<section id="artwork">
+  <div class="card">
+    <h2>TMDB artwork fallback</h2>
+    <div class="kv">
+      <div class="k">Status</div><div id="tmdb-status">loading&hellip;</div>
+      <div class="k">Source order</div><div>TVmaze first <span class="sub">— then TMDB when an exact match is missing — then the generated card</span></div>
+    </div>
+    <div class="toolbar" style="margin-top:16px;margin-bottom:4px">
+      <input id="tmdb-key" type="password" autocomplete="new-password" placeholder="Paste TMDB API key (v3) or Read Access Token (v4)">
+      <button class="primary" onclick="saveTMDB()">Save key</button>
+      <button class="ghost" onclick="clearTMDB()">Clear</button>
+    </div>
+    <p class="note">Optional. A TMDB v3 API key or v4 API Read Access Token both work. The key is stored only in <code>config.json</code> on this box and is never shown back in full. Get one at <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org/settings/api</a>. Saving clears cached misses so existing recordings can pick up film artwork on the next view.</p>
+  </div>
+</section>
+
 <section id="software">
   <div class="card">
     <h2>Installed</h2>
@@ -245,6 +263,7 @@ nav.forEach(b=>b.onclick=()=>{
 });
 function showTab(id){document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===id));
   const nb=document.querySelector('nav button[data-go="'+id+'"]'); if(nb){document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===nb));}
+  if(id==='artwork'&&S&&typeof renderArtwork==='function'){ renderArtwork(); }
   if(id==='software'&&typeof refreshUpdate==='function'){ refreshUpdate(); }}
 window.addEventListener('hashchange',()=>showTab(location.hash.slice(1)||'status'));
 showTab(location.hash.slice(1)||'status');
@@ -398,6 +417,7 @@ async function load(){
     S=await r.json();
   }catch(e){ document.getElementById('engine').textContent='daemon unreachable'; return; }
   renderStatus();
+  renderArtwork();
   if(Date.now() - SIGAT > 20000){ loadSignal(); }
   if(!editorBuilt) buildEditor();
 }
@@ -485,6 +505,39 @@ function renderStatus(){
       : (L.unmapped ? ('Learn '+L.unmapped+' unmapped') : 'All learned');
   }
 }
+function renderArtwork(){
+  const st=document.getElementById('tmdb-status');
+  if(!st||!S){ return; }
+  if(S.tmdb_key_set){
+    st.innerHTML='<span class="pill ok">configured</span> <span class="sub">'+(S.tmdb_key_hint?esc(S.tmdb_key_hint):'')+'</span>';
+  } else {
+    st.innerHTML='<span class="pill warn">not set</span> <span class="sub">TVmaze only — missing artwork uses the generated card</span>';
+  }
+}
+
+async function saveTMDB(){
+  const el=document.getElementById('tmdb-key');
+  const key=(el.value||'').trim();
+  if(!key){ toast('Paste a TMDB API key first'); return; }
+  const r=await fetch('/api/ui/artwork',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({tmdb_api_key:key})});
+  if(!r.ok){ toast('Save failed: '+(await r.text())); return; }
+  const j=await r.json();
+  el.value='';
+  toast('TMDB key saved'+(j.retried?(' — '+j.retried+' cached miss'+(j.retried===1?'':'es')+' will retry'):''));
+  await load();
+}
+
+async function clearTMDB(){
+  if(!S||!S.tmdb_key_set){ toast('No TMDB key is set'); return; }
+  if(!confirm('Clear the TMDB API key? Missing artwork will fall back to the generated card.')){ return; }
+  const r=await fetch('/api/ui/artwork',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({tmdb_api_key:''})});
+  if(!r.ok){ toast('Clear failed: '+(await r.text())); return; }
+  toast('TMDB key cleared');
+  await load();
+}
+
 function deviceName(s){
   var n=String(s||'').replace(/^\s*FetchTV\s*/i,'').trim();
   return n||'HDFetchRun';
