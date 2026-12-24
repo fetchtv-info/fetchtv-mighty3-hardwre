@@ -24,6 +24,7 @@ fail() { progress "stage=failed $*"; echo "install: $*" >&2; exit 1; }
 [ -r "$STAGE/index.html" ] || fail "no index.html in $STAGE"
 [ -r "$STAGE/app.js" ] || fail "no app.js in $STAGE"
 [ -r "$STAGE/ui.css" ] || fail "no ui.css in $STAGE"
+[ -r "$STAGE/hls-1.2.0.min.js" ] || fail "no hls-1.2.0.min.js in $STAGE"
 [ -r "$STAGE/nxserver" ] || fail "no boot hook in $STAGE"
 progress "stage=payload_verified"
 
@@ -35,7 +36,7 @@ if [ -r "$STAGE/ca-bundle.pem" ]; then
 fi
 # Debris from an interrupted install steals the few MB /root has: clear it first,
 # then say plainly what is missing instead of dying with "No space left".
-rm -f "$ROOT/hdfrd.new" "$ROOT/hdpump.new" "$ROOT/app.js.new" "$ROOT/index.html.new" "$ROOT/ui.css.new" 2>/dev/null
+rm -f "$ROOT/hdfrd.new" "$ROOT/hdpump.new" "$ROOT/app.js.new" "$ROOT/index.html.new" "$ROOT/ui.css.new" "$ROOT/hls-1.2.0.min.js.new" 2>/dev/null
 # df's "available" column reads 0 on this partition because the free blocks are
 # inside the 5% root reserve, and root can still write them - so no df pre-check
 # here; the daemon does a real statfs preflight, and this catches the rest.
@@ -44,6 +45,7 @@ cp "$STAGE/config.json" "$ROOT/config.json.default" || fail "copy config"
 cp "$STAGE/index.html" "$ROOT/index.html.new" || fail "copy index"
 cp "$STAGE/app.js"    "$ROOT/app.js.new"    || fail "copy app.js"
 cp "$STAGE/ui.css"    "$ROOT/ui.css.new"    || fail "copy ui.css"
+cp "$STAGE/hls-1.2.0.min.js" "$ROOT/hls-1.2.0.min.js.new" || fail "copy hls-1.2.0.min.js"
 chmod 755 "$ROOT/hdfrd.new"
 mv "$ROOT/hdfrd.new" "$ROOT/hdfrd"             || fail "install hdfrd"
 # An upgrade must never reset the operator's settings (guide_offset, port,
@@ -56,6 +58,7 @@ fi
 mv "$ROOT/index.html.new" "$ROOT/index.html"   || fail "install index"
 mv "$ROOT/app.js.new" "$ROOT/app.js"           || fail "install app.js"
 mv "$ROOT/ui.css.new" "$ROOT/ui.css"           || fail "install ui.css"
+mv "$ROOT/hls-1.2.0.min.js.new" "$ROOT/hls-1.2.0.min.js" || fail "install hls-1.2.0.min.js"
 progress "stage=files"
 
 # The tuner sidecar. Not part of the vendor payload, but stream_source=recpump has

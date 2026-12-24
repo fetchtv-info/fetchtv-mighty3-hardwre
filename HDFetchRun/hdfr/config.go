@@ -9,6 +9,16 @@ import (
 	"strings"
 )
 
+// IPTVPlaylist is one entry in the on-box Internet TV playlist list. URL is
+// normally the raw .m3u address (a github.com/.../blob/... link is converted
+// to its raw.githubusercontent.com equivalent on fetch); an absolute local
+// path is also accepted so a playlist file on the box can be used.
+type IPTVPlaylist struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
 // Config is the whole operator-visible surface of HDFR. Anything not here is a
 // constant in the code, on purpose: a small config is easier to audit.
 type Config struct {
@@ -76,6 +86,28 @@ type Config struct {
 	// HdpumpURL is the loopback address of the tuner sidecar used when
 	// StreamSource is "recpump".
 	HdpumpURL string `json:"hdpump_url"`
+	// IPTVPlaylists are the Internet TV playlists offered by the on-box page
+	// and maintained on the LAN admin page. Pre-seeded with the two iptv-org
+	// Australian feeds; either can be removed and others added. An explicit
+	// empty list is honoured (it does not re-seed on restart).
+	IPTVPlaylists []IPTVPlaylist `json:"iptv_playlists"`
+	// IPTVSort / IPTVFilter / IPTVView are the channel list preferences:
+	// iptv_sort: default|alpha, iptv_filter: all|720p|1080p|favourites|hidden,
+	// iptv_view: list|grid.
+	IPTVSort   string `json:"iptv_sort"`
+	IPTVFilter string `json:"iptv_filter"`
+	IPTVView   string `json:"iptv_view"`
+	// IPTVFavourites / IPTVHidden hold stable channel keys (see iptvChannelKey).
+	// Hidden channels appear only under the Hidden filter. IPTVResolutions maps
+	// a channel key to the last observed frame size WxH from playback; 720p /
+	// 1080p observations become the channel's effective quality tag.
+	IPTVFavourites  []string          `json:"iptv_favourites,omitempty"`
+	IPTVHidden      []string          `json:"iptv_hidden,omitempty"`
+	IPTVResolutions map[string]string `json:"iptv_resolutions,omitempty"`
+	// IPTVPlaylist is the single-playlist field from 0.9.42, kept so an older
+	// config still works. When no iptv_playlists list was saved yet it becomes
+	// an extra "Custom playlist" entry alongside the pre-seeded feeds.
+	IPTVPlaylist string `json:"iptv_playlist,omitempty"`
 	// DVBandwidth is the channel width in MHz passed to hdpump. Australian
 	// DVB-T is 7 MHz everywhere the box is sold.
 	DVBandwidth int `json:"dv_bandwidth"`
@@ -148,6 +180,15 @@ type Config struct {
 	TMDBAPIKey string `json:"tmdb_api_key,omitempty"`
 }
 
+var iptvPlaylistIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+
+func defaultIPTVPlaylists() []IPTVPlaylist {
+	return []IPTVPlaylist{
+		{ID: "au", Name: "Australia IPTV", URL: "https://github.com/iptv-org/iptv/blob/master/streams/au.m3u"},
+		{ID: "au-samsung", Name: "Australia Samsung TV", URL: "https://github.com/iptv-org/iptv/blob/master/streams/au_samsung.m3u"},
+	}
+}
+
 var hex8 = regexp.MustCompile(`^[0-9A-Fa-f]{8}$`)
 
 func defaultConfig() Config {
@@ -190,6 +231,12 @@ func defaultConfig() Config {
 		RecGroup:            "none",
 		RecView:             "list",
 		RecFilter:           "all",
+		IPTVPlaylists:       defaultIPTVPlaylists(),
+		IPTVSort:            "default",
+		IPTVFilter:          "all",
+		IPTVView:            "list",
+		IPTVFavourites:      []string{},
+		IPTVHidden:          []string{},
 		SchedSort:           "next",
 		SchedView:           "list",
 		SchedFilter:         "all",
@@ -217,6 +264,25 @@ func loadConfig(path string) (Config, error) {
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return cfg, fmt.Errorf("parse %s: %w", path, err)
+	}
+	// Normalise older Internet TV preference values (0.9.43 had sort=group and
+	// filters unblocked/geoblocked) so an existing config always loads.
+	switch cfg.IPTVSort {
+	case "", "group":
+		cfg.IPTVSort = "default"
+	}
+	switch cfg.IPTVFilter {
+	case "", "unblocked", "geoblocked":
+		cfg.IPTVFilter = "all"
+	}
+	if cfg.IPTVView == "" {
+		cfg.IPTVView = "list"
+	}
+	if cfg.IPTVFavourites == nil {
+		cfg.IPTVFavourites = []string{}
+	}
+	if cfg.IPTVHidden == nil {
+		cfg.IPTVHidden = []string{}
 	}
 	if err := cfg.validate(); err != nil {
 		return cfg, fmt.Errorf("%s: %w", path, err)
@@ -346,12 +412,102 @@ func (c Config) validate() error {
 			}
 		}
 	}
+	if len(c.IPTVPlaylists) > 32 {
+		return fmt.Errorf("iptv_playlists has %d entries (max 32)", len(c.IPTVPlaylists))
+	}
+	seenIPTVID := map[string]bool{}
+	seenIPTVName := map[string]bool{}
+	for i, p := range c.IPTVPlaylists {
+		if !iptvPlaylistIDRe.MatchString(p.ID) {
+			return fmt.Errorf("iptv_playlists[%d] id %q is not valid", i, p.ID)
+		}
+		if seenIPTVID[p.ID] {
+			return fmt.Errorf("iptv_playlists has duplicate id %q", p.ID)
+		}
+		seenIPTVID[p.ID] = true
+		name := strings.TrimSpace(p.Name)
+		if name == "" || len(name) > 80 {
+			return fmt.Errorf("iptv_playlists[%d] name must be 1..80 characters", i)
+		}
+		for _, r := range name {
+			if r < 32 {
+				return fmt.Errorf("iptv_playlists[%d] name contains control characters", i)
+			}
+		}
+		key := strings.ToLower(name)
+		if seenIPTVName[key] {
+			return fmt.Errorf("iptv_playlists has duplicate name %q", name)
+		}
+		seenIPTVName[key] = true
+		u := strings.TrimSpace(p.URL)
+		if u == "" || len(u) > 1024 {
+			return fmt.Errorf("iptv_playlists[%d] url must be 1..1024 characters", i)
+		}
+		for _, r := range u {
+			if r < 32 {
+				return fmt.Errorf("iptv_playlists[%d] url contains control characters", i)
+			}
+		}
+		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "/") {
+			return fmt.Errorf("iptv_playlists[%d] url %q must be http(s):// or an absolute file path", i, u)
+		}
+	}
+	switch c.IPTVSort {
+	case "default", "alpha":
+	default:
+		return fmt.Errorf("iptv_sort %q must be default or alpha", c.IPTVSort)
+	}
+	switch c.IPTVFilter {
+	case "all", "720p", "1080p", "favourites", "hidden":
+	default:
+		return fmt.Errorf("iptv_filter %q must be all, 720p, 1080p, favourites or hidden", c.IPTVFilter)
+	}
+	switch c.IPTVView {
+	case "list", "grid":
+	default:
+		return fmt.Errorf("iptv_view %q must be list or grid", c.IPTVView)
+	}
+	for _, item := range []struct {
+		name string
+		list []string
+	}{
+		{"iptv_favourites", c.IPTVFavourites},
+		{"iptv_hidden", c.IPTVHidden},
+	} {
+		if len(item.list) > 4096 {
+			return fmt.Errorf("%s has %d entries (max 4096)", item.name, len(item.list))
+		}
+		seen := map[string]bool{}
+		for i, k := range item.list {
+			if !iptvChannelKeyRe.MatchString(k) {
+				return fmt.Errorf("%s[%d] key %q is not valid", item.name, i, k)
+			}
+			if seen[k] {
+				return fmt.Errorf("%s has duplicate key %q", item.name, k)
+			}
+			seen[k] = true
+		}
+	}
+	if len(c.IPTVResolutions) > 4096 {
+		return fmt.Errorf("iptv_resolutions has %d entries (max 4096)", len(c.IPTVResolutions))
+	}
+	for k, v := range c.IPTVResolutions {
+		if !iptvChannelKeyRe.MatchString(k) {
+			return fmt.Errorf("iptv_resolutions key %q is not valid", k)
+		}
+		if w, hh, ok := parseIPTVResolution(v); !ok || w < 1 || hh < 1 || w > 16384 || hh > 16384 {
+			return fmt.Errorf("iptv_resolutions[%q] value %q must be WxH", k, v)
+		}
+	}
 	return nil
 }
 
 // saveConfig writes the config back atomically and re-validates first: the menu
 // is the only runtime writer, and it must never be able to corrupt the file.
 func saveConfig(path string, cfg Config) error {
+	if cfg.IPTVPlaylists == nil {
+		cfg.IPTVPlaylists = []IPTVPlaylist{}
+	}
 	if err := cfg.validate(); err != nil {
 		return err
 	}

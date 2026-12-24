@@ -26,6 +26,7 @@ var uiIndex []byte
 // a cross-port fetch from a page served here needs CORS headers the tuner port
 // does not send.
 func startUI(hd *hdhr, log *Logger, started time.Time, sig *signalStore) {
+	hd.pruneShots()
 	port := hd.cfg().UIPort
 	if port == 0 {
 		port = 8081
@@ -61,9 +62,14 @@ func startUI(hd *hdhr, log *Logger, started time.Time, sig *signalStore) {
 	mux.HandleFunc("/api/ui/artwork", func(w http.ResponseWriter, r *http.Request) {
 		hd.handleUIArtwork(w, r)
 	})
+	mux.HandleFunc("/api/ui/iptv/playlists", hd.handleUIIPTVPlaylists)
+	mux.HandleFunc("/api/ui/iptv/reload", hd.handleUIIPTVReload)
 	mux.HandleFunc("/api/ui/radio-off", func(w http.ResponseWriter, r *http.Request) {
 		hd.handleUIRadioOff(w, r)
 	})
+	mux.HandleFunc("/api/ui/screenshot", hd.handleUIScreenshotTake)
+	mux.HandleFunc("/api/ui/screenshots", hd.handleUIScreenshotList)
+	mux.HandleFunc("/api/ui/screenshots/", hd.handleUIScreenshotFile)
 	mux.HandleFunc("/api/ui/learn", func(w http.ResponseWriter, r *http.Request) {
 		hd.handleUILearn(w, r)
 	})

@@ -20,9 +20,10 @@ import (
 // Files the daemon will serve. A whitelist, not a directory walk: the box is on
 // a LAN with no auth, so nothing else under the HDFR root is reachable.
 var assets = map[string]string{
-	"/app.js":     "application/javascript; charset=utf-8",
-	"/ui.css":     "text/css; charset=utf-8",
-	"/index.html": "text/html; charset=utf-8",
+	"/app.js":           "application/javascript; charset=utf-8",
+	"/ui.css":           "text/css; charset=utf-8",
+	"/index.html":       "text/html; charset=utf-8",
+	"/hls-1.2.0.min.js": "application/javascript; charset=utf-8",
 }
 
 // pvrFreeBytes reports free space on the volume the recorder writes to, in
@@ -182,7 +183,17 @@ func serveHTTP(root string) error {
 	// Jellyfin ignores the reply, and the tuner is added by address anyway.
 	// See the hdhomerun-emulation skill for the protocol if it is revisited.
 
+	iptv := newIPTVStore(hd, root, log)
+	hd.iptv = iptv
 	startUI(hd, log, started, sig)
+	mux.HandleFunc("/api/screenshot", hd.handleScreenshotUpload)
+	mux.HandleFunc("/api/iptv", iptv.handleList)
+	mux.HandleFunc("/api/iptv/p/", iptv.handlePlaylist)
+	mux.HandleFunc("/api/iptv/f/", iptv.handleFetch)
+	mux.HandleFunc("/api/iptv/ts/", iptv.handleTS)
+	mux.HandleFunc("/api/iptv/logo/", iptv.handleLogo)
+	mux.HandleFunc("/api/iptv/mark", hd.handleIPTVMark)
+	mux.HandleFunc("/api/iptv/resolution", hd.handleIPTVResolution)
 
 	mux.HandleFunc("/ui/", func(w http.ResponseWriter, r *http.Request) {
 		serveFile(root, "index.html", "text/html; charset=utf-8", w)
@@ -291,6 +302,11 @@ func serveHTTP(root string) error {
 			"sched_sort":            cur.SchedSort,
 			"sched_view":            cur.SchedView,
 			"sched_filter":          cur.SchedFilter,
+			"iptv_sort":             cur.IPTVSort,
+			"iptv_filter":           cur.IPTVFilter,
+			"iptv_view":             cur.IPTVView,
+			"iptv_favourites":       nonNilStrings(cur.IPTVFavourites),
+			"iptv_hidden":           nonNilStrings(cur.IPTVHidden),
 			"rec_min_free_gb":       cur.RecMinFreeGB,
 			"weak_signal_threshold": cur.WeakSignalThreshold,
 			"pvr_free_gb":           pvrFreeGB(),
@@ -488,6 +504,15 @@ func serveHTTP(root string) error {
 		if v := r.URL.Query().Get("sched_filter"); v != "" {
 			cur.SchedFilter = v
 		}
+		if v := r.URL.Query().Get("iptv_sort"); v != "" {
+			cur.IPTVSort = v
+		}
+		if v := r.URL.Query().Get("iptv_filter"); v != "" {
+			cur.IPTVFilter = v
+		}
+		if v := r.URL.Query().Get("iptv_view"); v != "" {
+			cur.IPTVView = v
+		}
 		if v := r.URL.Query().Get("weak_signal_threshold"); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil {
@@ -514,6 +539,8 @@ func serveHTTP(root string) error {
 			"rec_sort": next.RecSort, "rec_group": next.RecGroup, "rec_view": next.RecView,
 			"rec_filter": next.RecFilter, "sched_sort": next.SchedSort,
 			"sched_view": next.SchedView, "sched_filter": next.SchedFilter,
+			"iptv_sort": next.IPTVSort, "iptv_filter": next.IPTVFilter,
+			"iptv_view":             next.IPTVView,
 			"rec_min_free_gb":       next.RecMinFreeGB,
 			"weak_signal_threshold": next.WeakSignalThreshold})
 	}))

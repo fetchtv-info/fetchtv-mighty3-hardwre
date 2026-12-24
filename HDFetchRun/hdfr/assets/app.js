@@ -92,9 +92,20 @@
   var liveRec = { at: 0, lcn: 0 }; /* double-tap REC while live -> series link */
   var infoUi = { open: false, view: 0, kind: "live", lcn: 0, seq: 0, data: null, timer: null,
     tick: null, pausedWas: false, loadedAt: 0, audioSel: -1, note: "",
-    rec: null, streams: null, streamErr: "", playId: "" };
+    rec: null, streams: null, streamErr: "", playId: "",
+    iptvCh: null, iptvPlaylist: "" };
   var weakSig = { active: false, lcn: 0, name: "", strength: -1, quality: -1,
     threshold: 0 };
+  var iptvUi = {
+    open: false, view: "playlists", playlists: [], current: null,
+    channels: [], rows: [], loaded: false, err: "",
+    sel: 0, top: 0, focus: "list", opt: 0, sort: "default", filter: "all", layout: "list",
+    pollTimer: null,
+    gen: 0, ch: null, hls: null, playing: false,
+    lcn: 0, nowTimer: null, retries: 0, scriptLoading: false, retryTimer: null, directFallback: false, paused: false, statusPoll: null, statusAlert: "",
+    favs: {}, hidden: {}, pop: null,
+    resTimer: null, resArmed: false, resDone: false, resLast: ""
+  };
   var tunePending = false;
 
   /* ---------- helpers -------------------------------------------------- */
@@ -799,6 +810,7 @@
 
   function cpOpen() {
     if (mode !== "live") { return; }
+    microClose();
     cp.viewLcn = channels[idx] ? channels[idx].lcn : 0;
     hideOsd();
     log("chpick: open view=" + cp.viewLcn);
@@ -1517,7 +1529,8 @@
   function gridColsFor(el, fallback) {
     var w = 0, cw = 0, gap = 12;
     if (el && el.clientWidth) { w = el.clientWidth; }
-    var cell = el && el.querySelector ? el.querySelector(".rgcell") : null;
+    var cell = null;
+    if (el && el.querySelector) { cell = el.querySelector(".rgcell") || el.querySelector(".igcell"); }
     if (cell && cell.offsetWidth) { cw = cell.offsetWidth; }
     if (!cw) { cw = 272; }
     if (!w) { w = 1788; }
@@ -2021,6 +2034,7 @@
 
   function openRecs() {
     if (mode !== "live" && mode !== "menu") { return; }
+    microClose();
     if (mode === "menu") { closeMenu(); }
     weakHide();
     hideOsd(); hideMsg(); clearDigits();
@@ -3456,6 +3470,7 @@
 
   function openGuide() {
     if (mode !== "live" && mode !== "menu") { return; }
+    microClose();
     if (mode === "menu") { closeMenu(); }
     weakHide();
     hideOsd(); hideMsg(); clearDigits();
@@ -3644,6 +3659,12 @@
     if (!row || !p) { log("guide: no programme selected"); return; }
     gd.popRow = row; gd.popProg = p;
     gd.recs = []; gd.recMatch = null;
+    /* Re-request the art every time the popup opens. The server answers with a
+       generated placeholder until the background lookup finishes (no-store),
+       so a popup opened during that gap used to keep the placeholder until
+       the page was reloaded because renderProgPop guards on data-src. */
+    var gai = $("gp-art");
+    if (gai) { gai.removeAttribute("data-src"); }
     gd.act = 0; gd.note = "";
     mode = "gpop";
     $("gpop").className = "";
@@ -4622,6 +4643,7 @@
   }
 
   function openMenu() {
+    microClose();
     weakHide();
     mode = "menu";
     tabIdx = 0;
@@ -4739,6 +4761,7 @@
   }
 
   function openNetwork() {
+    microClose();
     mode = "net";
     hideOsd();
     showModal("Network", "");
@@ -5317,6 +5340,1582 @@
     x.send();
   }
 
+  /* ---------- on-demand screenshot of the TV page ------------------------ */
+
+  /* Images cannot be drawn inside the SVG-as-image (Chromium blocks nested
+     resources and shows the broken-image glyph), so collect the visible
+     images from the live page and paint them straight onto the canvas after
+     the SVG text/panels. */
+  function shotRoundRect(ctx, x, y, w, h, r) {
+    if (r > Math.min(w, h) / 2) { r = Math.min(w, h) / 2; }
+    ctx.beginPath();
+    if (r < 0.5) { ctx.rect(x, y, w, h); return; }
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function shotCollectImages(W, H) {
+    var out = [], ims = document.querySelectorAll("img");
+    for (var i = 0; i < ims.length; i++) {
+      var im = ims[i];
+      if (!im.complete || !im.naturalWidth || !im.naturalHeight) { continue; }
+      var r = im.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) { continue; }
+      if (r.right <= 0 || r.bottom <= 0 || r.left >= W || r.top >= H) { continue; }
+      var cs = window.getComputedStyle(im);
+      if (cs.visibility === "hidden" || cs.display === "none") { continue; }
+      var op = parseFloat(cs.opacity);
+      if (isNaN(op)) { op = 1; }
+      if (op <= 0.01) { continue; }
+      /* Skip images hidden under another page/modal: the hit test at the
+         image's centre must land on the image or one of its ancestors. */
+      var px = r.left + r.width / 2, py = r.top + r.height / 2;
+      if (px < 0 || py < 0 || px >= W || py >= H) {
+        px = Math.max(0, Math.min(W - 1, px));
+        py = Math.max(0, Math.min(H - 1, py));
+      }
+      var top = document.elementFromPoint ? document.elementFromPoint(px, py) : null;
+      if (top && top !== im && !im.contains(top) && !top.contains(im)) { continue; }
+      /* Intersect with clipping ancestors and use their rounded corners. */
+      var clip = { l: 0, t: 0, r: W, b: H };
+      var rad = parseFloat(cs.borderTopLeftRadius) || 0;
+      var n = im.parentNode;
+      while (n && n.nodeType === 1 && n !== document.documentElement) {
+        var nc = window.getComputedStyle(n);
+        if (nc.overflowX !== "visible" || nc.overflowY !== "visible") {
+          var nr = n.getBoundingClientRect();
+          clip.l = Math.max(clip.l, nr.left);
+          clip.t = Math.max(clip.t, nr.top);
+          clip.r = Math.min(clip.r, nr.right);
+          clip.b = Math.min(clip.b, nr.bottom);
+          var nrad = parseFloat(nc.borderTopLeftRadius) || 0;
+          if (nrad > rad) { rad = nrad; }
+        }
+        n = n.parentNode;
+      }
+      var l = Math.max(r.left, clip.l), t = Math.max(r.top, clip.t);
+      var rr = Math.min(r.right, clip.r), bb = Math.min(r.bottom, clip.b);
+      if (rr - l < 1 || bb - t < 1) { continue; }
+      out.push({ img: im, rect: { l: r.left, t: r.top, w: r.width, h: r.height },
+        clip: { l: l, t: t, w: rr - l, h: bb - t }, fit: cs.objectFit || "fill", opacity: op, radius: rad });
+    }
+    return out;
+  }
+
+  function shotDrawImages(ctx, infos) {
+    for (var i = 0; i < infos.length; i++) {
+      var o = infos[i], im = o.img, iw = im.naturalWidth, ih = im.naturalHeight;
+      var r = o.rect, fit = o.fit;
+      ctx.save();
+      shotRoundRect(ctx, o.clip.l, o.clip.t, o.clip.w, o.clip.h, o.radius);
+      ctx.clip();
+      ctx.globalAlpha = o.opacity;
+      if (fit === "cover") {
+        var sc = Math.max(r.w / iw, r.h / ih), sw = r.w / sc, sh = r.h / sc;
+        ctx.drawImage(im, (iw - sw) / 2, (ih - sh) / 2, sw, sh, r.l, r.t, r.w, r.h);
+      } else if (fit === "contain" || fit === "scale-down") {
+        var sc2 = Math.min(r.w / iw, r.h / ih);
+        if (fit === "scale-down" && sc2 > 1) { sc2 = 1; }
+        var dw = iw * sc2, dh = ih * sc2;
+        ctx.drawImage(im, 0, 0, iw, ih, r.l + (r.w - dw) / 2, r.t + (r.h - dh) / 2, dw, dh);
+      } else if (fit === "none") {
+        ctx.drawImage(im, r.l + (r.w - iw) / 2, r.t + (r.h - ih) / 2);
+      } else {
+        ctx.drawImage(im, r.l, r.t, r.w, r.h);
+      }
+      ctx.restore();
+    }
+  }
+
+  /* Soft, out-of-focus colour blobs to stand in for the live video plane under
+     the HDFR UI when a screenshot is generated for documentation. Drawn with
+     radial gradients (no canvas filter dependency), dark enough that the UI
+     stays legible. */
+  function shotBlobBackground(ctx, W, H) {
+    var g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, "#0a121c");
+    g.addColorStop(0.5, "#111c2a");
+    g.addColorStop(1, "#080d14");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    var cols = ["#1d6f66", "#2b4f9e", "#6a3a8a", "#a1502e", "#2f7b52", "#1c6f8a", "#8a6a2f", "#7a2f4f"];
+    var seed = (Date.now() % 100000) + 7;
+    function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+    for (var i = 0; i < 12; i++) {
+      var cx = rnd() * W, cy = rnd() * H;
+      var rx = W * (0.18 + rnd() * 0.28), ry = H * (0.22 + rnd() * 0.35);
+      var col = cols[Math.floor(rnd() * cols.length)];
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(1, ry / rx);
+      var rg = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+      rg.addColorStop(0, col);
+      rg.addColorStop(0.55, col);
+      rg.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.globalAlpha = 0.30 + rnd() * 0.22;
+      ctx.fillStyle = rg;
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    /* darken the edges a little so overlaid panels and text stay readable */
+    var v = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.30, W / 2, H / 2, Math.max(W, H) * 0.75);
+    v.addColorStop(0, "rgba(0,0,0,0)");
+    v.addColorStop(1, "rgba(0,0,0,0.55)");
+    ctx.fillStyle = v;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  /* Rasterise the page as it stands now: clone the DOM, inline the stylesheet
+     (images are stripped and composited separately), wrap it in an SVG
+     foreignObject, draw to a canvas and POST the PNG to hdfrd. bg: "blob"
+     (blurry generated backdrop), "black" or "transparent" (PNG alpha kept).
+     The hardware video plane underneath is separate and never part of the
+     browser layer. */
+  function captureScreenUi(bg, cb) {
+    bg = (bg === "transparent" || bg === "black" || bg === "blob") ? bg : "blob";
+    var W = window.innerWidth || 1280, H = window.innerHeight || 720;
+    try {
+      var shotImgs = shotCollectImages(W, H);
+      var x = new XMLHttpRequest();
+      x.open("GET", "/ui.css?t=" + new Date().getTime(), false);
+      x.send();
+      if (x.status !== 200) { cb(false, "stylesheet unavailable"); return; }
+      var css = x.responseText;
+      var doc = document.documentElement.cloneNode(true);
+      var drop = doc.querySelectorAll("script,link[rel=stylesheet]");
+      for (var i = 0; i < drop.length; i++) { drop[i].parentNode.removeChild(drop[i]); }
+      var st = document.createElement("style");
+      st.textContent = css;
+      var head = doc.querySelector("head");
+      if (head) { head.appendChild(st); }
+      doc.setAttribute("style", "width:" + W + "px;height:" + H + "px;background:transparent;");
+      var body = doc.querySelector("body");
+      if (body) { body.setAttribute("style", "width:" + W + "px;height:" + H + "px;margin:0;background:transparent;overflow:hidden;"); }
+      /* Drop all <img> nodes from the clone; their areas are painted onto the
+         canvas after the SVG so Chromium never tries to fetch them inside the
+         SVG image (which would show the broken-image glyph). */
+      var imgs = doc.querySelectorAll("img");
+      for (var n = imgs.length - 1; n >= 0; n--) {
+        if (imgs[n].parentNode) { imgs[n].parentNode.removeChild(imgs[n]); }
+      }
+      var xml = new XMLSerializer().serializeToString(doc);
+      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H +
+        '" viewBox="0 0 ' + W + ' ' + H + '"><foreignObject x="0" y="0" width="' + W + '" height="' + H + '">' +
+        xml + "</foreignObject></svg>";
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var c = document.createElement("canvas");
+          c.width = W; c.height = H;
+          var ctx = c.getContext("2d");
+          if (bg === "black") {
+            ctx.fillStyle = "#000";
+            ctx.fillRect(0, 0, W, H);
+          } else if (bg === "blob") {
+            shotBlobBackground(ctx, W, H);
+          }
+          ctx.drawImage(img, 0, 0);
+          shotDrawImages(ctx, shotImgs);
+          var dataUrl = c.toDataURL("image/png");
+          var z = new XMLHttpRequest();
+          z.open("POST", "/api/screenshot", true);
+          z.setRequestHeader("Content-Type", "text/plain");
+          z.timeout = 20000;
+          z.onload = function () {
+            var j = null;
+            try { j = JSON.parse(z.responseText); } catch (e2) { }
+            if (z.status === 200 && j && j.ok) { cb(true, j.file); }
+            else { cb(false, "upload failed: HTTP " + z.status + " " + String(z.responseText).slice(0, 120)); }
+          };
+          z.onerror = z.ontimeout = function () { cb(false, "upload failed"); };
+          z.send(dataUrl);
+        } catch (e3) { cb(false, "encode failed: " + e3.message); }
+      };
+      img.onerror = function () { cb(false, "render failed"); };
+      img.src = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svg)));
+    } catch (e) { cb(false, String(e)); }
+  }
+
+  /* ---------- Internet TV (IPTV / HLS via bundled hls.js) ---------------- */
+
+  /* The Takin webview has no native HLS and an old JS engine, so the daemon
+     parses the M3U playlists and proxies playlists/segments/keys (applying any
+     #EXTVLCOPT user-agent/referer per channel), and the page plays them with
+     the bundled hls.js 1.2.0. Live DVB must be stopped first or its native
+     plane freezes over the HTML video. The page follows the Recordings panel
+     layout: playlist picker when several playlists exist (or straight into the
+     only one), channel list with Sort/Filter options, then the video overlay. */
+  var IPTV_VIS = 6;
+
+  function iptvInitials(name) {
+    var words = String(name || "TV").replace(/[^A-Za-z0-9 ]/g, " ").split(/\s+/);
+    var s = "";
+    for (var i = 0; i < words.length && s.length < 3; i++) {
+      if (words[i]) { s += words[i].charAt(0); }
+    }
+    return (s || "TV").toUpperCase().slice(0, 3);
+  }
+
+  function iptvLogoBox(ch) {
+    var box = el("div", "ilogo");
+    var init = el("span", "iinit", iptvInitials(ch ? ch.name : ""));
+    var logoURL = ch && (ch.logo_cache || ch.logo);
+    if (logoURL) {
+      init.style.display = "none";
+      var im = document.createElement("img");
+      im.alt = "";
+      im.onerror = function () { im.style.display = "none"; init.style.display = ""; };
+      im.src = logoURL;
+      box.appendChild(im);
+    }
+    box.appendChild(init);
+    return box;
+  }
+
+  function iptvOptDefs() {
+    return [
+      { key: "sort", field: "iptv_sort", label: "Sort", color: "blue", vals: [["default", "Default"], ["alpha", "A-Z"]] },
+      { key: "layout", field: "iptv_view", label: "View", color: "green", vals: [["list", "List"], ["grid", "Grid"]] },
+      { key: "filter", field: "iptv_filter", label: "Filter", color: "red", vals: [["all", "All"], ["720p", "720p"], ["1080p", "1080p"], ["favourites", "Favourites"], ["hidden", "Hidden"]] }
+    ];
+  }
+
+  function iptvSyncOpts() {
+    iptvUi.sort = (daemon.iptv_sort === "alpha") ? "alpha" : "default";
+    iptvUi.layout = (daemon.iptv_view === "grid") ? "grid" : "list";
+    var f = daemon.iptv_filter;
+    iptvUi.filter = (f === "720p" || f === "1080p" || f === "favourites" || f === "hidden") ? f : "all";
+  }
+
+  function iptvSyncMarks() {
+    iptvUi.favs = {}; iptvUi.hidden = {};
+    var f = daemon.iptv_favourites || [], h = daemon.iptv_hidden || [], i;
+    for (i = 0; i < f.length; i++) { iptvUi.favs[f[i]] = true; }
+    for (i = 0; i < h.length; i++) { iptvUi.hidden[h[i]] = true; }
+  }
+
+  function iptvFav(ch) { return !!(ch && ch.key && iptvUi.favs[ch.key]); }
+  function iptvHidden(ch) { return !!(ch && ch.key && iptvUi.hidden[ch.key]); }
+
+  function renderIptvOpts() {
+    var box = $("iptv-opts");
+    if (!box) { return; }
+    if (iptvUi.view !== "channels") {
+      box.style.display = "none";
+      box.innerHTML = "";
+      return;
+    }
+    box.style.display = "";
+    box.innerHTML = "";
+    var defs = iptvOptDefs();
+    for (var i = 0; i < defs.length; i++) {
+      var d = defs[i];
+      var wrap = el("div", "ropt" + ((iptvUi.focus === "opts" && iptvUi.opt === i) ? " focus" : ""));
+      wrap.appendChild(optLabelWithDot(d));
+      for (var v = 0; v < d.vals.length; v++) {
+        wrap.appendChild(el("span", "oval" + (iptvUi[d.key] === d.vals[v][0] ? " on" : ""), d.vals[v][1]));
+      }
+      box.appendChild(wrap);
+    }
+  }
+
+  function iptvNameKey(ch) { return String(ch && ch.name || "").toLowerCase(); }
+  function iptvGroupKey(ch) { return String(ch && ch.group || "").toLowerCase(); }
+
+  function iptvVisibleChannels() {
+    var out = [], f = iptvUi.filter;
+    for (var i = 0; i < iptvUi.channels.length; i++) {
+      var ch = iptvUi.channels[i];
+      var hid = iptvHidden(ch), fav = iptvFav(ch);
+      if (f === "hidden") {
+        if (!hid) { continue; }
+      } else {
+        if (hid) { continue; }
+        if (f === "favourites" && !fav) { continue; }
+        if (f === "720p" && ch.quality !== "720p") { continue; }
+        if (f === "1080p" && ch.quality !== "1080p") { continue; }
+      }
+      out.push(ch);
+    }
+    if (iptvUi.sort === "alpha") {
+      out.sort(function (a, b) {
+        var na = iptvNameKey(a), nb = iptvNameKey(b);
+        return na < nb ? -1 : (na > nb ? 1 : 0);
+      });
+    } else {
+      /* Default: favourites first alphabetically, then everything else
+         alphabetically. */
+      out.sort(function (a, b) {
+        var fa = iptvFav(a) ? 0 : 1, fb = iptvFav(b) ? 0 : 1;
+        if (fa !== fb) { return fa - fb; }
+        var na = iptvNameKey(a), nb = iptvNameKey(b);
+        return na < nb ? -1 : (na > nb ? 1 : 0);
+      });
+    }
+    return out;
+  }
+
+  function iptvBuildRows() {
+    var rows = [];
+    if (iptvUi.view === "playlists") {
+      for (var i = 0; i < iptvUi.playlists.length; i++) {
+        var p = iptvUi.playlists[i];
+        rows.push({ kind: "playlist", key: "pl:" + p.id, playlist: p });
+      }
+      return rows;
+    }
+    var chs = iptvVisibleChannels();
+    for (var j = 0; j < chs.length; j++) {
+      rows.push({ kind: "channel", key: "ch:" + chs[j].id, ch: chs[j] });
+    }
+    return rows;
+  }
+
+  function iptvGridCols() {
+    var el = document.querySelector("#iptv-body .igrid") || $("iptv-body");
+    return gridColsFor(el, 6);
+  }
+
+  function iptvGridRows() {
+    var body = $("iptv-body"), h = 0, ch = 0;
+    if (body && body.clientHeight) { h = body.clientHeight; }
+    var cell = document.querySelector("#iptv-body .igcell");
+    if (cell && cell.offsetHeight) { ch = cell.offsetHeight; }
+    if (!ch) { ch = 240; }
+    if (!h) { h = 792; }
+    var gap = 12;
+    var rows = Math.floor((h + gap) / (ch + gap));
+    if (rows < 1) { rows = 1; }
+    return rows;
+  }
+
+  function iptvKeepVisible() {
+    var n = iptvUi.rows.length;
+    if (!n) { iptvUi.sel = 0; iptvUi.top = 0; return; }
+    if (iptvUi.sel < 0) { iptvUi.sel = 0; }
+    if (iptvUi.sel >= n) { iptvUi.sel = n - 1; }
+    if (iptvUi.view === "channels" && iptvUi.layout === "grid") {
+      var cols = iptvGridCols();
+      var visRows = iptvGridRows();
+      var row = Math.floor(iptvUi.sel / cols);
+      var topRow = Math.floor(iptvUi.top / cols);
+      if (row < topRow) { topRow = row; }
+      if (row >= topRow + visRows) { topRow = row - visRows + 1; }
+      var maxTop = Math.max(0, Math.ceil(n / cols) - visRows);
+      if (topRow > maxTop) { topRow = maxTop; }
+      if (topRow < 0) { topRow = 0; }
+      iptvUi.top = topRow * cols;
+      return;
+    }
+    if (iptvUi.sel < iptvUi.top) { iptvUi.top = iptvUi.sel; }
+    if (iptvUi.sel >= iptvUi.top + IPTV_VIS) { iptvUi.top = iptvUi.sel - IPTV_VIS + 1; }
+    if (iptvUi.top > n - IPTV_VIS) { iptvUi.top = Math.max(0, n - IPTV_VIS); }
+    if (iptvUi.top < 0) { iptvUi.top = 0; }
+  }
+
+  function iptvRebuild(keepKey) {
+    var prev = keepKey || "";
+    if (!prev && iptvUi.rows.length && iptvUi.rows[iptvUi.sel]) { prev = iptvUi.rows[iptvUi.sel].key; }
+    iptvUi.rows = iptvBuildRows();
+    var sel = -1;
+    if (prev) {
+      for (var i = 0; i < iptvUi.rows.length; i++) {
+        if (iptvUi.rows[i].key === prev) { sel = i; break; }
+      }
+    }
+    if (sel >= 0) { iptvUi.sel = sel; }
+    else if (iptvUi.sel >= iptvUi.rows.length) { iptvUi.sel = Math.max(0, iptvUi.rows.length - 1); }
+    iptvKeepVisible();
+  }
+
+  function iptvPlaylistRow(row, sel) {
+    var p = row.playlist;
+    var rowEl = el("div", "irow" + (sel ? " sel" : ""));
+    var left = el("div", "ileft");
+    var box = el("div", "ilogo");
+    box.appendChild(el("span", "iinit", iptvInitials(p.name)));
+    left.appendChild(box);
+    var c1 = el("div", "icol1");
+    c1.appendChild(el("div", "ichan", "Playlist"));
+    if (p.loading) {
+      c1.appendChild(el("div", "iwhen", "loading\u2026"));
+    } else if (p.error) {
+      c1.appendChild(el("div", "iwatch dim", "LOAD FAILED"));
+    } else {
+      var cnt = num(p.count);
+      c1.appendChild(el("div", "iwhen", cnt + " channel" + (cnt === 1 ? "" : "s")));
+    }
+    left.appendChild(c1);
+    rowEl.appendChild(left);
+    var c2 = el("div", "icol2");
+    c2.appendChild(el("div", "ittl", p.name || "Playlist"));
+    var meta = el("div", "imeta");
+    if (p.error) {
+      meta.appendChild(el("span", "istat geo", "ERROR"));
+      meta.appendChild(document.createTextNode(p.error));
+    } else {
+      meta.appendChild(document.createTextNode(p.url || ""));
+    }
+    c2.appendChild(meta);
+    rowEl.appendChild(c2);
+    return rowEl;
+  }
+
+  function iptvChannelRow(row, sel) {
+    var ch = row.ch;
+    var rowEl = el("div", "irow" + (sel ? " sel" : ""));
+    var left = el("div", "ileft");
+    left.appendChild(iptvLogoBox(ch));
+    var c1 = el("div", "icol1");
+    var kind = iptvStreamKind(ch);
+    c1.appendChild(el("div", "ichan", ch.group || ch.quality || "Stream"));
+    var subLeft = [];
+    if (ch.group && ch.quality) { subLeft.push(ch.quality); }
+    subLeft.push(kind + " stream");
+    c1.appendChild(el("div", "iwhen", subLeft.join(" \u00b7 ")));
+    if (ch.user_agent) { c1.appendChild(el("div", "iwatch", "CUSTOM USER-AGENT")); }
+    left.appendChild(c1);
+    rowEl.appendChild(left);
+    var c2 = el("div", "icol2");
+    var ttl = el("div", "ittl");
+    if (iptvFav(ch)) { ttl.appendChild(el("span", "ifav", "\u2665")); }
+    ttl.appendChild(document.createTextNode(ch.name || "Channel"));
+    c2.appendChild(ttl);
+    var meta = el("div", "imeta");
+    if (ch.geo_blocked) { meta.appendChild(el("span", "istat geo", "GEO-BLOCKED")); }
+    if (ch.not_247) { meta.appendChild(el("span", "istat n247", "NOT 24/7")); }
+    if (!meta.childNodes.length) { meta.appendChild(el("span", "istat hls", kind)); }
+    c2.appendChild(meta);
+    rowEl.appendChild(c2);
+    return rowEl;
+  }
+
+  function iptvGridCell(row, sel) {
+    var ch = row.ch;
+    var cell = el("div", "igcell" + (sel ? " sel" : ""));
+    var cov = el("div", "igcov");
+    var init = el("span", "iginit", iptvInitials(ch.name));
+    init.style.display = "none";
+    var genURL = "/api/artwork?show=" + encodeURIComponent(ch.name || "Internet TV") + "&gen=1";
+    var im = document.createElement("img");
+    im.alt = "";
+    var logoURL = ch.logo_cache || ch.logo;
+    if (logoURL) {
+      im.className = "art chlogo";
+      im.onerror = function () {
+        if (im.className.indexOf("chlogo") >= 0) {
+          im.className = "art";
+          im.src = genURL;
+        } else {
+          im.style.display = "none";
+          init.style.display = "";
+        }
+      };
+      im.src = logoURL;
+    } else {
+      im.className = "art";
+      im.onerror = function () { im.style.display = "none"; init.style.display = ""; };
+      im.src = genURL;
+    }
+    cov.appendChild(im);
+    cov.appendChild(init);
+    if (ch.quality) { cov.appendChild(el("span", "igbadge", ch.quality)); }
+    if (iptvFav(ch)) { cov.appendChild(el("span", "igfav", "\u2665")); }
+    cell.appendChild(cov);
+    cell.appendChild(el("div", "igttl", ch.name || "Channel"));
+    var meta = [];
+    if (ch.group) { meta.push(ch.group); }
+    meta.push(iptvStreamKind(ch));
+    if (ch.user_agent) { meta.push("Custom UA"); }
+    cell.appendChild(el("div", "igmeta", meta.join(" \u00b7 ")));
+    var sub = "";
+    if (ch.geo_blocked) { sub = "GEO-BLOCKED"; }
+    if (ch.not_247) { sub = sub ? (sub + " \u00b7 NOT 24/7") : "NOT 24/7"; }
+    var subEl = el("div", "igsub" + (ch.geo_blocked ? " flag" : ""), sub);
+    cell.appendChild(subEl);
+    return cell;
+  }
+
+  function renderIptvHead() {
+    var sub = $("iptv-sub"), clk = $("iptv-clock");
+    if (clk) { clk.textContent = localClock(Math.floor(Date.now() / 1000)); }
+    if (!sub) { return; }
+    if (iptvUi.view === "channels" && iptvUi.current) {
+      var cur = iptvUi.current;
+      var bits = cur.name || "Playlist";
+      if (!cur.detailLoaded || (cur.loading && !iptvUi.channels.length)) {
+        bits += " \u00b7 loading\u2026";
+      } else if (cur.error && !iptvUi.channels.length) {
+        bits += " \u00b7 load failed";
+      } else {
+        var n = iptvUi.rows.length, total = iptvUi.channels.length;
+        bits += " \u00b7 " + (n !== total ? (n + " of " + total + " channels") : (total + " channel" + (total === 1 ? "" : "s")));
+      }
+      sub.textContent = bits;
+    } else if (!iptvUi.loaded) {
+      sub.textContent = "loading\u2026";
+    } else {
+      var np = iptvUi.playlists.length;
+      sub.textContent = np ? (np + " playlist" + (np === 1 ? "" : "s")) : "no playlists";
+    }
+  }
+
+  function renderIptvFoot() {
+    var f = $("iptv-foot");
+    if (!f) { return; }
+    var hint = "", extra = "";
+    if (iptvUi.view === "playlists") {
+      hint = "up/down: playlist \u00b7 OK: open \u00b7 back: close";
+      extra = " \u00b7 " + iptvUi.rows.length + " playlist" + (iptvUi.rows.length === 1 ? "" : "s");
+    } else if (iptvUi.focus === "opts") {
+      hint = "left/right: option \u00b7 OK: change \u00b7 down: back to list";
+    } else if (iptvUi.current && iptvUi.current.error && !iptvUi.channels.length) {
+      hint = "OK: retry \u00b7 back: " + (iptvUi.playlists.length > 1 ? "playlists" : "close");
+    } else if (!iptvUi.rows.length) {
+      hint = (iptvUi.current && iptvUi.current.loading) ? "loading playlist\u2026" : ("back: " + (iptvUi.playlists.length > 1 ? "playlists" : "close"));
+    } else if (iptvUi.layout === "grid") {
+      hint = "arrows: move \u00b7 OK: options \u00b7 up at top: options bar \u00b7 back: " + (iptvUi.playlists.length > 1 ? "playlists" : "close");
+      extra = " \u00b7 " + iptvUi.rows.length + " channel" + (iptvUi.rows.length === 1 ? "" : "s");
+      if (iptvUi.filter !== "all") { extra += " of " + iptvUi.channels.length; }
+    } else {
+      hint = "up/down: move \u00b7 OK: options \u00b7 up at top: options bar \u00b7 back: " + (iptvUi.playlists.length > 1 ? "playlists" : "close");
+      extra = " \u00b7 " + iptvUi.rows.length + " channel" + (iptvUi.rows.length === 1 ? "" : "s");
+      if (iptvUi.filter !== "all") { extra += " of " + iptvUi.channels.length; }
+    }
+    f.textContent = hint + extra;
+  }
+
+  function renderIptv() {
+    if (mode !== "iptv" && mode !== "iptvrestore" && mode !== "ipop") { return; }
+    renderIptvHead();
+    renderIptvOpts();
+    var body = $("iptv-body");
+    if (body) {
+      body.innerHTML = "";
+      if (iptvUi.view === "playlists") {
+        if (!iptvUi.loaded) {
+          body.appendChild(el("div", "iempty", iptvUi.err || "Loading playlists\u2026"));
+        } else if (!iptvUi.playlists.length) {
+          body.appendChild(el("div", "iempty", iptvUi.err || "No playlists configured \u2014 add one in the web interface (Playlists tab)"));
+        } else {
+          var pe = Math.min(iptvUi.rows.length, iptvUi.top + IPTV_VIS);
+          for (var i = iptvUi.top; i < pe; i++) {
+            body.appendChild(iptvPlaylistRow(iptvUi.rows[i], i === iptvUi.sel));
+          }
+        }
+      } else {
+        var cur = iptvUi.current;
+        if (!cur || !cur.detailLoaded || (cur.loading && !iptvUi.channels.length)) {
+          body.appendChild(el("div", "iempty", "Loading playlist\u2026"));
+        } else if (cur.error && !iptvUi.channels.length) {
+          body.appendChild(el("div", "iempty", "Could not load playlist: " + cur.error + " \u2014 press OK to retry"));
+        } else if (!iptvUi.rows.length) {
+          body.appendChild(el("div", "iempty", "No channels match this filter."));
+        } else if (iptvUi.layout === "grid") {
+          var gw = el("div", "igrid");
+          var ge = Math.min(iptvUi.rows.length, iptvUi.top + iptvGridRows() * iptvGridCols());
+          for (var gi = iptvUi.top; gi < ge; gi++) {
+            gw.appendChild(iptvGridCell(iptvUi.rows[gi], gi === iptvUi.sel));
+          }
+          body.appendChild(gw);
+        } else {
+          var ce = Math.min(iptvUi.rows.length, iptvUi.top + IPTV_VIS);
+          for (var j = iptvUi.top; j < ce; j++) {
+            body.appendChild(iptvChannelRow(iptvUi.rows[j], j === iptvUi.sel));
+          }
+        }
+      }
+    }
+    renderIptvFoot();
+  }
+
+  function iptvHighlightOnly() {
+    var boxes = document.querySelectorAll("#iptv-body .irow, #iptv-body .igcell");
+    for (var i = 0; i < boxes.length; i++) {
+      var on = (i + iptvUi.top) === iptvUi.sel;
+      var has = (" " + boxes[i].className + " ").indexOf(" sel ") >= 0;
+      if (on && !has) { boxes[i].className += " sel"; }
+      else if (!on && has) { boxes[i].className = (" " + boxes[i].className + " ").replace(" sel ", " ").replace(/^\s+|\s+$/g, ""); }
+    }
+  }
+
+  function iptvClearPoll() {
+    if (iptvUi.pollTimer) { clearTimeout(iptvUi.pollTimer); iptvUi.pollTimer = null; }
+  }
+
+  function iptvFetchSummaries(after) {
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/iptv?t=" + new Date().getTime(), true);
+    x.timeout = 12000;
+    x.onload = function () {
+      if (x.status !== 200) {
+        iptvUi.loaded = true; iptvUi.err = "playlist list HTTP " + x.status;
+        if (after) { after(false); }
+        return;
+      }
+      var d = null;
+      try { d = JSON.parse(x.responseText); } catch (e) { d = null; }
+      if (!d) {
+        iptvUi.loaded = true; iptvUi.err = "bad playlist list";
+        if (after) { after(false); }
+        return;
+      }
+      iptvUi.playlists = d.playlists || [];
+      iptvUi.loaded = true;
+      iptvUi.err = "";
+      if (after) { after(true); }
+    };
+    x.onerror = x.ontimeout = function () {
+      iptvUi.loaded = true; iptvUi.err = "cannot reach hdfrd";
+      if (after) { after(false); }
+    };
+    x.send();
+  }
+
+  function iptvPollPlaylists() {
+    iptvClearPoll();
+    if (mode !== "iptv" || iptvUi.view !== "playlists") { return; }
+    var any = false;
+    for (var i = 0; i < iptvUi.playlists.length; i++) {
+      if (iptvUi.playlists[i].loading) { any = true; break; }
+    }
+    if (!any) { return; }
+    iptvUi.pollTimer = setTimeout(function () {
+      iptvUi.pollTimer = null;
+      if (mode !== "iptv" || iptvUi.view !== "playlists") { return; }
+      iptvFetchSummaries(function () {
+        if (mode !== "iptv" || iptvUi.view !== "playlists") { return; }
+        iptvRebuild();
+        renderIptv();
+        iptvPollPlaylists();
+      });
+    }, 1500);
+  }
+
+  function iptvFetchPlaylist(id, retry) {
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/iptv/p/" + encodeURIComponent(id) + "?" + (retry ? "retry=1&" : "") + "t=" + new Date().getTime(), true);
+    x.timeout = 15000;
+    x.onload = function () {
+      if (mode !== "iptv" || iptvUi.view !== "channels" || !iptvUi.current || iptvUi.current.id !== id) { return; }
+      var cur = iptvUi.current;
+      cur.detailLoaded = true;
+      if (x.status !== 200) {
+        cur.loading = false;
+        cur.error = x.status === 404 ? "playlist not found" : ("HTTP " + x.status);
+        iptvRebuild("");
+        renderIptv();
+        return;
+      }
+      var d = null;
+      try { d = JSON.parse(x.responseText); } catch (e) { d = null; }
+      if (!d) {
+        cur.loading = false; cur.error = "bad playlist response";
+        iptvRebuild("");
+        renderIptv();
+        return;
+      }
+      cur.name = d.name || cur.name;
+      cur.url = d.url || cur.url;
+      cur.loading = !!d.loading;
+      cur.error = d.error || "";
+      iptvUi.channels = d.channels || [];
+      iptvRebuild();
+      renderIptv();
+      if (cur.loading) {
+        iptvUi.pollTimer = setTimeout(function () {
+          iptvUi.pollTimer = null;
+          if (mode === "iptv" && iptvUi.view === "channels" && iptvUi.current && iptvUi.current.id === id && iptvUi.current.loading) {
+            iptvFetchPlaylist(id, false);
+          }
+        }, 1000);
+      }
+    };
+    x.onerror = x.ontimeout = function () {
+      if (mode !== "iptv" || iptvUi.view !== "channels" || !iptvUi.current || iptvUi.current.id !== id) { return; }
+      iptvUi.current.detailLoaded = true;
+      iptvUi.current.loading = false;
+      iptvUi.current.error = "request failed";
+      renderIptv();
+    };
+    x.send();
+  }
+
+  function iptvEnterPlaylist(id) {
+    var p = null;
+    for (var i = 0; i < iptvUi.playlists.length; i++) {
+      if (iptvUi.playlists[i].id === id) { p = iptvUi.playlists[i]; break; }
+    }
+    if (!p) { return; }
+    iptvClearPoll();
+    iptvUi.view = "channels";
+    iptvUi.current = {
+      id: p.id, name: p.name, url: p.url, loading: !!p.loading, error: p.error || "",
+      detailLoaded: false
+    };
+    iptvUi.channels = [];
+    iptvUi.sel = 0; iptvUi.top = 0; iptvUi.focus = "list"; iptvUi.opt = 0;
+    iptvRebuild("");
+    log("iptv: playlist " + JSON.stringify(p.name) + " id=" + p.id);
+    renderIptv();
+    iptvFetchPlaylist(p.id, false);
+  }
+
+  function iptvRetryCurrent() {
+    if (!iptvUi.current) { return; }
+    iptvUi.current.error = "";
+    iptvUi.current.loading = true;
+    iptvUi.current.detailLoaded = false;
+    renderIptv();
+    iptvFetchPlaylist(iptvUi.current.id, true);
+  }
+
+  function openIPTV() {
+    microClose();
+    weakHide(); hideOsd(); hideMsg(); clearDigits();
+    if (ts.mode === "paused") { hideTsOsd(); }
+    if (menuEl) { menuEl.className = "hidden"; }
+    mode = "iptv";
+    iptvUi.open = true;
+    iptvUi.view = "playlists";
+    iptvUi.playlists = []; iptvUi.current = null; iptvUi.channels = []; iptvUi.rows = [];
+    iptvUi.loaded = false; iptvUi.err = ""; iptvUi.pop = null;
+    iptvUi.sel = 0; iptvUi.top = 0; iptvUi.focus = "list"; iptvUi.opt = 0;
+    iptvClearPoll();
+    iptvSyncOpts();
+    iptvSyncMarks();
+    if ($("iptv")) { $("iptv").className = ""; }
+    iptvRebuild("");
+    renderIptv();
+    log("iptv: open");
+    iptvFetchSummaries(function (ok) {
+      if (mode !== "iptv" || iptvUi.view !== "playlists") { return; }
+      if (!ok) { renderIptv(); return; }
+      if (iptvUi.playlists.length === 1) {
+        iptvEnterPlaylist(iptvUi.playlists[0].id);
+        return;
+      }
+      iptvRebuild("");
+      renderIptv();
+      iptvPollPlaylists();
+    });
+  }
+
+  function iptvBack() {
+    if (iptvUi.view === "channels" && iptvUi.playlists.length > 1) {
+      var curId = iptvUi.current ? iptvUi.current.id : "";
+      iptvClearPoll();
+      iptvUi.view = "playlists";
+      iptvUi.current = null; iptvUi.channels = []; iptvUi.focus = "list"; iptvUi.opt = 0;
+      iptvUi.sel = 0; iptvUi.top = 0;
+      iptvRebuild("");
+      for (var i = 0; i < iptvUi.playlists.length; i++) {
+        if (iptvUi.playlists[i].id === curId) { iptvUi.sel = i; break; }
+      }
+      iptvKeepVisible();
+      log("iptv: back to playlists");
+      renderIptv();
+      iptvPollPlaylists();
+      return;
+    }
+    closeIPTV();
+  }
+
+  function closeIPTV() {
+    iptvClearPoll();
+    if (iptvUi.pop) { iptvUi.pop = null; if ($("gpop")) { $("gpop").className = "hidden"; } }
+    iptvUi.open = false;
+    iptvUi.view = "playlists";
+    iptvUi.current = null;
+    if ($("iptv")) { $("iptv").className = "hidden"; }
+    mode = "live";
+    log("iptv: close");
+    if (weakRestore()) { return; }
+    if (ts.mode === "paused") { showTsOsd(); }
+  }
+
+  function iptvMove(d) {
+    var n = iptvUi.rows.length;
+    if (!n) { return; }
+    var oldTop = iptvUi.top;
+    iptvUi.sel = (iptvUi.sel + d + n) % n;
+    iptvKeepVisible();
+    if (iptvUi.top !== oldTop) { renderIptv(); } else { iptvHighlightOnly(); }
+    if (iptvUi.rows[iptvUi.sel]) { log("iptv: sel " + iptvUi.rows[iptvUi.sel].key); }
+  }
+
+  function iptvGridMove(dx, dy) {
+    var n = iptvUi.rows.length;
+    if (!n) { return; }
+    var cols = iptvGridCols();
+    var idx = iptvUi.sel, col = idx % cols, row = Math.floor(idx / cols);
+    var oldTop = iptvUi.top;
+    if (dx) {
+      col = (col + dx + cols) % cols;
+      var nidx = row * cols + col;
+      if (nidx >= n) { nidx = row * cols + ((n - 1) % cols); }
+      iptvUi.sel = nidx;
+    } else {
+      var rows = Math.ceil(n / cols);
+      row = (row + dy + rows) % rows;
+      var nidx2 = row * cols + col;
+      if (nidx2 >= n) { nidx2 = n - 1; }
+      iptvUi.sel = nidx2;
+    }
+    iptvKeepVisible();
+    if (iptvUi.top !== oldTop) { renderIptv(); } else { iptvHighlightOnly(); }
+    if (iptvUi.rows[iptvUi.sel]) { log("iptv: sel " + iptvUi.rows[iptvUi.sel].key); }
+  }
+
+  function iptvOpenSelected() {
+    var row = iptvUi.rows[iptvUi.sel];
+    if (!row) { return; }
+    if (row.kind === "playlist") { iptvEnterPlaylist(row.playlist.id); return; }
+    openIptvPop(row.ch);
+  }
+
+  /* ---------- channel popup (reuses the guide's #gpop design) ------------ */
+
+  function iptvPopActions(ch) {
+    return ["Play", iptvFav(ch) ? "Unfavourite" : "Add Favourite", iptvHidden(ch) ? "Unhide" : "Hide"];
+  }
+
+  function renderIptvPop() {
+    var pop = iptvUi.pop;
+    if (!pop || !pop.ch) { return; }
+    var ch = pop.ch;
+    var aw = $("gp-art-wrap"), ai = $("gp-art");
+    if (aw && ai) {
+      var logo = ch.logo_cache || ch.logo || "";
+      var gen = "/api/artwork?show=" + encodeURIComponent(ch.name || "Internet TV") + "&gen=1";
+      var triedGen = false;
+      aw.className = "gpart" + (logo ? " chlogo" : "");
+      ai.onerror = function () {
+        if (!triedGen) {
+          triedGen = true;
+          aw.className = "gpart";
+          ai.src = gen;
+          return;
+        }
+        aw.className = "gpart hidden";
+      };
+      ai.src = logo || gen;
+    }
+    var meta = [];
+    if (iptvUi.current && iptvUi.current.name) { meta.push(iptvUi.current.name); }
+    if (ch.group) { meta.push(ch.group); }
+    meta.push(iptvStreamKind(ch) === "HLS" ? "HLS stream" : "Direct stream");
+    $("gp-meta").textContent = meta.join("  \u00b7  ");
+    $("gp-title").textContent = ch.name || "Channel";
+    var det = $("gp-detail");
+    det.innerHTML = "";
+    if (ch.quality) { det.appendChild(el("span", "gp-ep", ch.quality)); }
+    if (ch.measured) { det.appendChild(el("span", "gp-rating", ch.measured.replace("x", "\u00d7"))); }
+    if (ch.geo_blocked) { det.appendChild(el("span", "gp-rating", "GEO-BLOCKED")); }
+    if (ch.not_247) { det.appendChild(el("span", "gp-rating", "NOT 24/7")); }
+    if (iptvFav(ch)) { det.appendChild(el("span", "gp-lib", "FAVOURITE")); }
+    if (iptvHidden(ch)) { det.appendChild(el("span", "gp-lib", "HIDDEN")); }
+    det.className = det.childNodes.length ? "gpdetail" : "gpdetail hidden";
+    var desc = [];
+    if (ch.source) { desc.push("Source  " + ch.source); }
+    if (ch.user_agent) { desc.push("Custom user-agent"); }
+    $("gp-desc").textContent = desc.join("   \u00b7   ") || "Internet TV stream.";
+    var acts = iptvPopActions(ch);
+    var box = $("gp-actions");
+    box.innerHTML = "";
+    for (var i = 0; i < acts.length; i++) {
+      box.appendChild(el("div", "gpact" + (i === pop.act ? " sel" : ""), acts[i]));
+    }
+    $("gp-note").textContent = pop.note || "";
+  }
+
+  function openIptvPop(ch) {
+    if (!ch) { return; }
+    if (!ch.key) { iptvStart(ch); return; }
+    iptvUi.pop = { ch: ch, act: 0, note: "" };
+    mode = "ipop";
+    if ($("gpop")) { $("gpop").className = ""; }
+    renderIptvPop();
+    log("iptv: popup id=" + ch.id + " name=" + JSON.stringify(ch.name || ""));
+  }
+
+  function closeIptvPop(silent) {
+    if ($("gpop")) { $("gpop").className = "hidden"; }
+    iptvUi.pop = null;
+    if (mode === "ipop") { mode = "iptv"; }
+    if (!silent) {
+      iptvRebuild("");
+      renderIptv();
+      log("iptv: popup close");
+    }
+  }
+
+  function iptvPopMove(d) {
+    var pop = iptvUi.pop;
+    if (!pop) { return; }
+    pop.act = (pop.act + d + 3) % 3;
+    pop.note = "";
+    renderIptvPop();
+  }
+
+  function iptvMarkRequest(ch, field, value, done) {
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/iptv/mark", true);
+    x.setRequestHeader("Content-Type", "application/json");
+    x.timeout = 8000;
+    x.onload = function () {
+      var d = null;
+      try { d = JSON.parse(x.responseText); } catch (e) { d = null; }
+      if (x.status === 200 && d && d.ok) {
+        daemon.iptv_favourites = d.favourites || [];
+        daemon.iptv_hidden = d.hidden || [];
+        iptvSyncMarks();
+        done(true);
+      } else {
+        log("iptv: mark failed status=" + x.status);
+        done(false);
+      }
+    };
+    x.onerror = x.ontimeout = function () { log("iptv: mark failed"); done(false); };
+    var body = { key: ch.key };
+    body[field] = value;
+    x.send(JSON.stringify(body));
+  }
+
+  function iptvPopToggle(field) {
+    var pop = iptvUi.pop;
+    if (!pop || !pop.ch) { return; }
+    var ch = pop.ch;
+    var want = field === "favourite" ? !iptvFav(ch) : !iptvHidden(ch);
+    iptvMarkRequest(ch, field, want, function (ok) {
+      if (iptvUi.pop !== pop) { return; }
+      if (!ok) {
+        pop.note = "Update failed";
+        renderIptvPop();
+        return;
+      }
+      if (field === "favourite") {
+        pop.note = iptvFav(ch) ? "Added to favourites" : "Removed from favourites";
+      } else {
+        pop.note = iptvHidden(ch) ? "Hidden \u2014 only shown under Hidden filter" : "Unhidden";
+      }
+      iptvRebuild("ch:" + ch.id);
+      renderIptv();
+      if (mode === "ipop") { renderIptvPop(); }
+      log("iptv: mark " + field + "=" + (want ? "1" : "0") + " key=" + ch.key);
+    });
+  }
+
+  function activateIptvPop() {
+    var pop = iptvUi.pop;
+    if (!pop || !pop.ch) { return; }
+    if (pop.act === 0) {
+      var ch = pop.ch;
+      closeIptvPop(true);
+      iptvStart(ch);
+      return;
+    }
+    if (pop.act === 1) { iptvPopToggle("favourite"); return; }
+    if (pop.act === 2) { iptvPopToggle("hidden"); return; }
+  }
+
+  function iptvOptSet(key, val) {
+    iptvUi[key] = val;
+    var defs = iptvOptDefs(), field = "";
+    for (var i = 0; i < defs.length; i++) { if (defs[i].key === key) { field = defs[i].field; } }
+    if (!field) { return; }
+    daemon[field] = val;
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/config?" + field + "=" + encodeURIComponent(val), true);
+    x.onload = function () { if (x.status !== 200) { log("iptv: option save failed " + field + "=" + val + " status=" + x.status); } };
+    x.send();
+    log("iptv: option " + key + "=" + val);
+    iptvUi.sel = 0; iptvUi.top = 0;
+    iptvRebuild("");
+    renderIptv();
+  }
+
+  function iptvOptCycleKey(key) {
+    var defs = iptvOptDefs(), d = null;
+    for (var i = 0; i < defs.length; i++) { if (defs[i].key === key) { d = defs[i]; break; } }
+    if (!d) { return; }
+    var cur = iptvUi[d.key], next = d.vals[0][0];
+    for (var v = 0; v < d.vals.length; v++) {
+      if (d.vals[v][0] === cur) { next = d.vals[(v + 1) % d.vals.length][0]; break; }
+    }
+    iptvOptSet(d.key, next);
+  }
+
+  function iptvOptCycle() {
+    var d = iptvOptDefs()[iptvUi.opt];
+    if (d) { iptvOptCycleKey(d.key); }
+  }
+
+  /* ---------- playback (video overlay) ----------------------------------- */
+
+  function iptvDisableSubs(v) {
+    try {
+      if (v && v.textTracks) {
+        for (var i = 0; i < v.textTracks.length; i++) { v.textTracks[i].mode = "disabled"; }
+      }
+    } catch (e) { }
+  }
+
+  function iptvPauseAvailable(ch) {
+    if (!ch) { return false; }
+    if (iptvUi.directFallback) { return false; }
+    return !!(iptvUi.hls || ch.hls || ch.hls_probe);
+  }
+
+  function iptvTsControl(id, action, paused) {
+    if (!id) { return; }
+    function send(tries) {
+      var x = new XMLHttpRequest();
+      x.open("POST", "/api/iptv/ts/" + action, true);
+      x.setRequestHeader("Content-Type", "application/json");
+      x.timeout = 4000;
+      x.onreadystatechange = function () {
+        if (x.readyState !== 4) { return; }
+        if (x.status === 200) { return; }
+        if (x.status === 404 && action === "pause" && tries > 0 && iptvUi.ch && iptvUi.ch.id === id) {
+          setTimeout(function () { send(tries - 1); }, 250);
+          return;
+        }
+        if (action !== "stop" || x.status !== 404) {
+          log("iptv: timeshift " + action + " failed status=" + x.status);
+        }
+      };
+      x.onerror = function () { };
+      x.send(JSON.stringify({ id: id, paused: !!paused }));
+    }
+    send(action === "pause" ? 8 : 0);
+  }
+
+  function iptvPauseBadge(on) {
+    var b = $("iptv-pause");
+    if (b) { b.className = on ? "" : "hidden"; }
+  }
+
+  function iptvStopStatusPoll() {
+    if (iptvUi.statusPoll) { clearTimeout(iptvUi.statusPoll); iptvUi.statusPoll = null; }
+    iptvUi.statusAlert = "";
+  }
+
+  function iptvAutoResumed(ch) {
+    if (!iptvUi.paused || iptvUi.ch !== ch) { return; }
+    iptvUi.paused = false;
+    iptvPauseBadge(false);
+    if (mode === "iptvinfo") { closeInfo(); }
+    var v = $("iptvvideo");
+    if (v) { try { v.play(); } catch (e) { } }
+    toast("Resuming Play: pause buffer full");
+    log("iptv: auto-resume buffer full id=" + ch.id);
+  }
+
+  function iptvStatusMsg(st) {
+    if (!st) { return ""; }
+    var state = st.upstream ? String(st.upstream) : "ok";
+    if (state === "ok") {
+      if (st.stalled) { return "Stream stalled - retrying"; }
+      return "";
+    }
+    var http = st.upstream_http || 0;
+    var tail = st.rebuilding ? " - reconnecting" : " - retrying";
+    if (state === "rate_limited") {
+      if (http === 429) { return "Stream rate limited (HTTP 429)" + tail; }
+      return "Stream rate limited" + tail;
+    }
+    if (http) { return "Stream problem (HTTP " + http + ")" + tail; }
+    return "Stream connection problem" + tail;
+  }
+
+  /* Poll the timeshift session status while an HLS stream is active: drives
+     the paused auto-resume and surfaces upstream problems (429/5xx/stall) as
+     a toast, because a frozen ring buffer produces no hls.js error. */
+  function iptvStartStatusPoll() {
+    iptvStopStatusPoll();
+    function tick() {
+      iptvUi.statusPoll = null;
+      var ch = iptvUi.ch;
+      if (!ch || !iptvPauseAvailable(ch)) { return; }
+      var x = new XMLHttpRequest();
+      x.open("GET", "/api/iptv/ts/status?id=" + encodeURIComponent(ch.id), true);
+      x.timeout = 3000;
+      x.onreadystatechange = function () {
+        if (x.readyState !== 4) { return; }
+        if (iptvUi.ch !== ch) { return; }
+        var st = null;
+        if (x.status === 200) { try { st = JSON.parse(x.responseText); } catch (e) { } }
+        if (st && st.ok) {
+          if (st.auto_resumed && !st.paused && iptvUi.paused) {
+            iptvAutoResumed(ch);
+          }
+          var msg = iptvStatusMsg(st);
+          var key = (st.upstream || "ok") + "|" + (st.upstream_http || 0) +
+            "|" + (st.rebuilding ? 1 : 0) + "|" + (st.stalled ? 1 : 0);
+          if (msg) {
+            if (iptvUi.statusAlert !== key) {
+              iptvUi.statusAlert = key;
+              log("iptv: status alert " + msg);
+              toast("IPTV: " + msg);
+            }
+          } else if (iptvUi.statusAlert) {
+            log("iptv: stream status normal");
+            iptvUi.statusAlert = "";
+          }
+        }
+        iptvUi.statusPoll = setTimeout(tick, iptvUi.paused ? 1500 : 2000);
+      };
+      x.onerror = function () {
+        if (iptvUi.ch === ch) { iptvUi.statusPoll = setTimeout(tick, 2000); }
+      };
+      x.send();
+    }
+    iptvUi.statusPoll = setTimeout(tick, 2000);
+  }
+
+  function iptvReloadHls(ch) {
+    if (!ch) { return; }
+    if (iptvUi.retryTimer) { clearTimeout(iptvUi.retryTimer); iptvUi.retryTimer = null; }
+    if (iptvUi.hls) { try { iptvUi.hls.destroy(); } catch (e) { } iptvUi.hls = null; }
+    var v = $("iptvvideo");
+    if (v) { v.onerror = null; }
+    iptvResetResTimer();
+    iptvUi.retries = 0;
+    iptvStartHls(ch, iptvUi.gen);
+  }
+
+  function iptvSeekPause(delta) {
+    var ch = iptvUi.ch;
+    if (!ch || !iptvUi.paused || !iptvPauseAvailable(ch)) { return; }
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/iptv/ts/seek", true);
+    x.setRequestHeader("Content-Type", "application/json");
+    x.timeout = 4000;
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4) { return; }
+      if (x.status !== 200) { log("iptv: seek failed status=" + x.status); return; }
+      if (iptvUi.ch !== ch || !iptvUi.paused) { return; }
+      log("iptv: seek " + delta + "s id=" + ch.id);
+      iptvReloadHls(ch);
+      if (mode === "iptvinfo") { renderIptvInfo(); }
+    };
+    x.onerror = function () { };
+    x.send(JSON.stringify({ id: ch.id, delta_sec: delta }));
+  }
+
+  function iptvTogglePause() {
+    var ch = iptvUi.ch, v = $("iptvvideo");
+    if (!ch || !v) { return; }
+    if (!iptvPauseAvailable(ch)) { iptvShowNow(ch, true); return; }
+    if (iptvUi.paused) {
+      iptvUi.paused = false;
+      iptvPauseBadge(false);
+      iptvStartStatusPoll();
+      iptvTsControl(ch.id, "pause", false);
+      try { v.play(); } catch (e) { }
+      log("iptv: resume id=" + ch.id);
+    } else {
+      iptvUi.paused = true;
+      iptvTsControl(ch.id, "pause", true);
+      try { v.pause(); } catch (e) { }
+      iptvPauseBadge(true);
+      iptvStartStatusPoll();
+      log("iptv: pause id=" + ch.id);
+      if (mode === "iptvplay") { openIptvInfo(); }
+    }
+  }
+
+  function iptvShowNow(ch, stay) {
+    var n = $("iptv-now");
+    if (!n || !ch) { return; }
+    $("iptv-now-name").textContent = ch.name || "Internet TV";
+    var sub = ch.group ? ch.group : "";
+    sub += (sub ? " \u00b7 " : "") + "BACK: stop";
+    $("iptv-now-sub").textContent = sub;
+    n.className = "";
+    if (iptvUi.nowTimer) { clearTimeout(iptvUi.nowTimer); }
+    iptvUi.nowTimer = setTimeout(function () {
+      var nn = $("iptv-now"); if (nn) { nn.className = "hidden"; }
+      iptvUi.nowTimer = null;
+    }, stay ? 7000 : 3500);
+  }
+
+  function iptvResetResTimer() {
+    if (iptvUi.resTimer) { clearTimeout(iptvUi.resTimer); iptvUi.resTimer = null; }
+    iptvUi.resArmed = false;
+    iptvUi.resDone = false;
+    iptvUi.resLast = "";
+  }
+
+  function iptvReportResolution(ch, gen) {
+    if (gen !== iptvUi.gen || !ch || !ch.key) { return; }
+    var v = $("iptvvideo");
+    if (!v || !v.videoWidth || !v.videoHeight) { return; }
+    var w = v.videoWidth, h = v.videoHeight, res = w + "x" + h;
+    if (iptvUi.resLast === res) { return; }
+    iptvUi.resLast = res;
+    log("iptv: resolution " + JSON.stringify(ch.name || "") + " " + res);
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/iptv/resolution", true);
+    x.setRequestHeader("Content-Type", "application/json");
+    x.timeout = 8000;
+    x.onload = function () {
+      var d = null;
+      try { d = JSON.parse(x.responseText); } catch (e) { d = null; }
+      if (x.status !== 200 || !d || !d.ok) {
+        log("iptv: resolution save failed status=" + x.status);
+        return;
+      }
+      ch.measured = d.measured || res;
+      ch.quality = d.quality || "";
+      log("iptv: tagged " + JSON.stringify(ch.name || "") + " " + (ch.quality || "untagged") + " (" + ch.measured + ")");
+    };
+    x.onerror = x.ontimeout = function () { log("iptv: resolution save failed"); };
+    x.send(JSON.stringify({ key: ch.key, width: w, height: h }));
+  }
+
+  function iptvVideoErrMsg(code) {
+    switch (code) {
+      case 1: return "Playback aborted";
+      case 2: return "Network error";
+      case 3: return "Decode error";
+      case 4: return "Source not supported (error 4)";
+    }
+    return code ? ("Playback error " + code) : "Playback failed";
+  }
+
+  function iptvStreamKind(ch) {
+    if (ch && (ch.hls || (ch.hls_probe && !iptvUi.directFallback))) { return "HLS"; }
+    return "Direct";
+  }
+
+  function iptvHlsErrMsg(data) {
+    var code = 0;
+    if (data && data.response && typeof data.response.code === "number") { code = data.response.code; }
+    var det = data && data.details ? String(data.details) : "";
+    if (code === 429) { return "Stream rate limited (HTTP 429)"; }
+    if (code === 401 || code === 403) { return "Stream access denied (HTTP " + code + ")"; }
+    if (code === 404) { return "Stream not found (HTTP 404)"; }
+    if (code >= 500) { return "Stream server error (HTTP " + code + ")"; }
+    if (code >= 400) { return "Stream request failed (HTTP " + code + ")"; }
+    if (det === "manifestParsingError") { return "Stream is not a valid HLS playlist"; }
+    if (det === "manifestIncompatibleCodecsError") { return "Stream codec is not supported"; }
+    if (det === "levelEmptyError") { return "Stream playlist is empty"; }
+    if (det === "manifestLoadError" || det === "manifestLoadTimeOut" ||
+        det === "levelLoadError" || det === "levelLoadTimeOut" ||
+        det === "fragLoadError" || det === "fragLoadTimeOut") { return "Stream could not be loaded"; }
+    if (det === "fragParsingError" || det === "fragDecryptError") { return "Stream data error"; }
+    return "Playback failed (" + (det || "HLS error") + ")";
+  }
+
+  function iptvFail(msg) {
+    log("iptv: fail " + msg);
+    iptvStop(true, "page");
+    toast("IPTV: " + msg);
+  }
+
+  function iptvStartDirect(ch, gen) {
+    var v = $("iptvvideo");
+    if (!v || gen !== iptvUi.gen) { return; }
+    v.src = "/api/iptv/f/" + encodeURIComponent(ch.id);
+    iptvUi.playing = true;
+    v.muted = true;
+    try { v.play(); } catch (e) { }
+    iptvUnmuteSoon(v, gen);
+  }
+
+  function iptvHlsScheduleRetry(ch, gen, hls, data, msg) {
+    if (iptvUi.retryTimer) { return; }
+    var code = 0;
+    if (data && data.response && typeof data.response.code === "number") { code = data.response.code; }
+    iptvUi.retries++;
+    var maxRetries = (code === 429 || code >= 500) ? 5 : 2;
+    log("iptv: hls " + (data && data.fatal ? "fatal " : "error ") +
+      (data && data.type ? data.type : "") + "/" + (data && data.details ? data.details : "") +
+      " code=" + code + " retries=" + iptvUi.retries);
+    if (iptvUi.retryTimer) { clearTimeout(iptvUi.retryTimer); iptvUi.retryTimer = null; }
+    if (iptvUi.retries > maxRetries) {
+      iptvFail(msg);
+      return;
+    }
+    var delay = (code === 429 || code >= 500) ? Math.min(6000, 1500 * iptvUi.retries) : 1200;
+    if (iptvUi.retries === 1 && (code === 429 || code >= 500)) {
+      toast("IPTV: " + msg + " - retrying");
+    }
+    iptvUi.retryTimer = setTimeout(function () {
+      iptvUi.retryTimer = null;
+      if (gen !== iptvUi.gen) { return; }
+      var v = $("iptvvideo");
+      if (v) { v.onerror = null; }
+      iptvResetResTimer();
+      try { hls.destroy(); } catch (e) { }
+      if (iptvUi.hls === hls) { iptvUi.hls = null; }
+      iptvStartHls(ch, gen);
+    }, delay);
+  }
+
+  function iptvUnmuteSoon(v, gen) {
+    setTimeout(function () {
+      if (gen !== iptvUi.gen) { return; }
+      v.muted = false;
+      setTimeout(function () {
+        if (gen !== iptvUi.gen) { return; }
+        if (v.paused) { v.muted = true; try { v.play(); } catch (e) { } }
+      }, 600);
+    }, 2000);
+  }
+
+  function iptvStartHls(ch, gen) {
+    var v = $("iptvvideo");
+    if (!v || gen !== iptvUi.gen) { return; }
+    /* A failed stream often surfaces only as a video MediaError (code 4 =
+       source not supported for a non-video body or unsupported codec), not as
+       an hls.js fatal event. Toast the failure and go back to the list. */
+    v.onerror = function () {
+      if (gen !== iptvUi.gen) { return; }
+      var e = v.error;
+      var code = e ? e.code : 0;
+      log("iptv: video error code=" + code + " msg=" + JSON.stringify(e && e.message ? e.message : ""));
+      iptvFail(iptvVideoErrMsg(code));
+    };
+    /* After 30 seconds of actual playback record the decoded frame size; a
+       native resize (adaptive HLS level change) later updates it too. */
+    v.onplaying = function () {
+      if (gen !== iptvUi.gen) { return; }
+      if (iptvUi.resArmed) { return; }
+      iptvUi.resArmed = true;
+      iptvUi.resTimer = setTimeout(function () {
+        iptvUi.resTimer = null;
+        if (gen !== iptvUi.gen) { return; }
+        iptvUi.resDone = true;
+        iptvReportResolution(ch, gen);
+      }, 30000);
+    };
+    v.onresize = function () {
+      if (gen !== iptvUi.gen || !iptvUi.resDone) { return; }
+      iptvReportResolution(ch, gen);
+    };
+    if (!window.Hls) {
+      if (iptvUi.scriptLoading) { return; }
+      iptvUi.scriptLoading = true;
+      var s = document.createElement("script");
+      s.src = "/hls-1.2.0.min.js";
+      s.onload = function () {
+        iptvUi.scriptLoading = false;
+        if (gen === iptvUi.gen) { iptvStartHls(ch, gen); }
+      };
+      s.onerror = function () {
+        iptvUi.scriptLoading = false;
+        if (gen === iptvUi.gen) { iptvFail("hls.js failed to load"); }
+      };
+      document.head.appendChild(s);
+      return;
+    }
+    if (!ch.hls && !ch.hls_probe) {
+      iptvStartDirect(ch, gen);
+      return;
+    }
+    if (!Hls.isSupported()) { iptvFail("HLS not supported"); return; }
+    var hls = new Hls({ debug: false, enableWorker: false, subtitleDisplay: false, renderTextTracksNatively: false,
+      manifestLoadingMaxRetry: 2, manifestLoadingRetryDelay: 1000,
+      manifestLoadingMaxRetryTimeout: 16000 });
+    iptvUi.hls = hls;
+    hls.on(Hls.Events.ERROR, function (ev, data) {
+      if (gen !== iptvUi.gen || !data) { return; }
+      var code = 0;
+      if (data.response && typeof data.response.code === "number") { code = data.response.code; }
+      var det = data.details ? String(data.details) : "";
+      if (!data.fatal) {
+        /* hls.js 1.2.0 reports a failed live playlist refresh as a non-fatal
+           levelLoadError. Restart with backoff on 429/5xx instead of letting
+           the picture stall until the upstream recovers. */
+        if ((det === "levelLoadError" || det === "levelLoadTimeOut") && (code === 429 || code >= 500)) {
+          iptvHlsScheduleRetry(ch, gen, hls, data, iptvHlsErrMsg(data));
+        }
+        return;
+      }
+      if (!ch.hls && ch.hls_probe && !iptvUi.directFallback && det === "manifestParsingError") {
+        log("iptv: upstream is not HLS; falling back to direct video");
+        iptvUi.directFallback = true;
+        if (iptvUi.retryTimer) { clearTimeout(iptvUi.retryTimer); iptvUi.retryTimer = null; }
+        iptvResetResTimer();
+        try { hls.destroy(); } catch (e) { }
+        if (iptvUi.hls === hls) { iptvUi.hls = null; }
+        iptvStartDirect(ch, gen);
+        return;
+      }
+      iptvHlsScheduleRetry(ch, gen, hls, data, iptvHlsErrMsg(data));
+    });
+    hls.on(Hls.Events.LEVEL_LOADED, function () {
+      if (gen !== iptvUi.gen) { return; }
+      if (iptvUi.retryTimer) { clearTimeout(iptvUi.retryTimer); iptvUi.retryTimer = null; }
+      if (iptvUi.retries) { iptvUi.retries = 0; }
+    });
+    hls.on(Hls.Events.MANIFEST_PARSED, function () {
+      if (gen !== iptvUi.gen) { return; }
+      try { hls.subtitleTrack = -1; } catch (e) { }
+      iptvDisableSubs(v);
+      iptvUi.playing = true;
+      if (iptvUi.paused) {
+        try { v.pause(); } catch (e) { }
+        iptvPauseBadge(true);
+      } else {
+        v.muted = true;
+        try { v.play(); } catch (e) { }
+        iptvUnmuteSoon(v, gen);
+      }
+    });
+    hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, function () {
+      try { hls.subtitleTrack = -1; } catch (e) { }
+      iptvDisableSubs(v);
+    });
+    hls.loadSource("/api/iptv/f/" + encodeURIComponent(ch.id));
+    hls.attachMedia(v);
+  }
+
+  function iptvStart(ch) {
+    if (!ch) { return; }
+    if (infoUi.open && infoUi.kind === "iptv") { closeInfo(); }
+    if (iptvUi.pop) { iptvUi.pop = null; if ($("gpop")) { $("gpop").className = "hidden"; } }
+    if (iptvUi.nowTimer) { clearTimeout(iptvUi.nowTimer); iptvUi.nowTimer = null; }
+    if (iptvUi.retryTimer) { clearTimeout(iptvUi.retryTimer); iptvUi.retryTimer = null; }
+    iptvStopStatusPoll();
+    if (iptvUi.ch && iptvUi.ch.id !== ch.id) { iptvTsControl(iptvUi.ch.id, "stop", false); }
+    if (iptvUi.hls) { try { iptvUi.hls.destroy(); } catch (e) { } iptvUi.hls = null; }
+    if ($("iptvvideo")) { $("iptvvideo").onerror = null; }
+    if ($("iptv")) { $("iptv").className = "hidden"; }
+    hideOsd(); hideMsg(); weakHide();
+    iptvUi.gen++;
+    var gen = iptvUi.gen;
+    iptvUi.ch = ch; iptvUi.playing = false; iptvUi.retries = 0; iptvUi.directFallback = false; iptvUi.paused = false;
+    iptvPauseBadge(false);
+    iptvResetResTimer();
+    var vl = guideViewingChannel() || ((daemon && daemon.viewing_lcn) ? daemon.viewing_lcn.lcn : 0) || lastLcn || 0;
+    iptvUi.lcn = vl;
+    mode = "iptvwait";
+    log("iptv: start id=" + ch.id + " name=" + JSON.stringify(ch.name || "") +
+      " ua=" + (ch.user_agent ? "custom" : "default") + " lcn=" + vl);
+    tsStop("iptv", true);
+    call("Ag_dvb_stop", [0]);
+    setTimeout(function () {
+      if (gen !== iptvUi.gen) { return; }
+      var wrap = $("iptvvideo-wrap"), v = $("iptvvideo");
+      if (!wrap || !v) { iptvFail("video element missing"); return; }
+      try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) { }
+      v.muted = true;
+      v.volume = 0.35;
+      wrap.className = "";
+      mode = "iptvplay";
+      iptvShowNow(ch, false);
+      iptvStartHls(ch, gen);
+      iptvStartStatusPoll();
+      setTimeout(function () {
+        if (gen !== iptvUi.gen) { return; }
+        if (mode !== "iptvplay" && mode !== "iptvinfo") { return; }
+        var vv = $("iptvvideo");
+        if (vv && vv.readyState === 0 && !(vv.currentTime > 0) && !iptvUi.retryTimer && iptvUi.retries === 0) {
+          iptvFail("Stream did not start");
+        }
+      }, 25000);
+    }, 2200);
+  }
+
+  function iptvSwitch(d) {
+    if (!iptvUi.ch) { return; }
+    var chans = iptvVisibleChannels();
+    if (chans.length < 2) { return; }
+    var cur = -1;
+    for (var i = 0; i < chans.length; i++) {
+      if (chans[i].id === iptvUi.ch.id) { cur = i; break; }
+    }
+    if (cur < 0) { cur = 0; }
+    var n = (cur + d + chans.length) % chans.length;
+    iptvUi.sel = n;
+    iptvStart(chans[n]);
+  }
+
+  function iptvStop(restore, menuDest) {
+    if (infoUi.open && infoUi.kind === "iptv") { closeInfo(); }
+    var gen = ++iptvUi.gen;
+    iptvResetResTimer();
+    if (iptvUi.nowTimer) { clearTimeout(iptvUi.nowTimer); iptvUi.nowTimer = null; }
+    if (iptvUi.retryTimer) { clearTimeout(iptvUi.retryTimer); iptvUi.retryTimer = null; }
+    iptvStopStatusPoll();
+    if (iptvUi.ch && (iptvUi.ch.hls || iptvUi.ch.hls_probe)) { iptvTsControl(iptvUi.ch.id, "stop", false); }
+    iptvUi.paused = false;
+    iptvPauseBadge(false);
+    var v = $("iptvvideo");
+    if (iptvUi.hls) { try { iptvUi.hls.destroy(); } catch (e) { } iptvUi.hls = null; }
+    if (v) { v.onerror = null; try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) { } }
+    if ($("iptvvideo-wrap")) { $("iptvvideo-wrap").className = "hidden"; }
+    if ($("iptv-now")) { $("iptv-now").className = "hidden"; }
+    iptvUi.playing = false;
+    iptvUi.ch = null;
+    iptvUi.directFallback = false;
+    if (!restore) { mode = "live"; return; }
+    if (menuDest !== "menu") { menuDest = "page"; }
+    mode = "iptvrestore";
+    /* Stopping a stream returns to the Internet TV page that launched it; show
+       that page straight away while live TV is restored underneath. */
+    if (menuDest === "page" && iptvUi.open && iptvUi.view === "channels" && iptvUi.current) {
+      hideOsd(); hideMsg();
+      if ($("iptv")) { $("iptv").className = ""; }
+      iptvUi.focus = "list";
+      iptvRebuild("");
+      renderIptv();
+      log("iptv: show playlist page while restoring live");
+    }
+    var lcn = iptvUi.lcn || guideViewingChannel() || 0;
+    log("iptv: stop restoring live lcn=" + lcn + " dest=" + menuDest);
+    setTimeout(function () {
+      if (gen !== iptvUi.gen) { return; }
+      call("Ag_dvb_stop", [0]);
+      setTimeout(function () {
+        if (gen !== iptvUi.gen) { return; }
+        var r = call("Ag_dvb_play", [0, lcn]);
+        log("iptv: restore Ag_dvb_play lcn=" + lcn + " r=" + r);
+        setTimeout(function () {
+          if (gen !== iptvUi.gen) { return; }
+          var c = null;
+          for (var i = 0; i < channels.length; i++) {
+            if (channels[i].lcn === lcn) { c = channels[i]; idx = i; break; }
+          }
+          if (c) { reportViewing(c); }
+          if (menuDest === "menu") {
+            mode = "live";
+            log("iptv: live restored");
+            if (c) { showOsd("CH " + c.lcn, c.name || ""); }
+            openMenu();
+          } else if (menuDest === "page" && iptvUi.open && iptvUi.view === "channels" && iptvUi.current) {
+            mode = "iptv";
+            iptvUi.focus = "list";
+            log("iptv: live restored; back to playlist page");
+            if ($("iptv")) { $("iptv").className = ""; }
+            renderIptv();
+          } else {
+            mode = "live";
+            log("iptv: live restored");
+            if (c) { showOsd("CH " + c.lcn, c.name || ""); }
+          }
+          setTimeout(function () {
+            if ((mode === "live" || mode === "menu" || mode === "iptv") && !ts.active) { tsStart("iptv"); }
+          }, 3000);
+        }, 2000);
+      }, 1000);
+    }, 1200);
+  }
+
   function pollCommands() {
     if (cmdBusy) { return; }
     var x = new XMLHttpRequest();
@@ -5516,6 +7115,12 @@
            the only way to pick up a UI change. Report first, then reload. */
         report(c, true, "reloading");
         setTimeout(function () { location.reload(); }, 300);
+        return;
+      }
+      if (c.cmd === "screenshot") {
+        /* Capture the current TV page and hand the PNG to hdfrd; the admin
+           page waits on this report. */
+        captureScreenUi(c.arg || "blob", function (ok, detail) { report(c, ok, detail); });
         return;
       }
       if (c.cmd === "js") {
@@ -6006,8 +7611,9 @@
   }
 
   function renderInfo() {
-    if (mode !== "info" && mode !== "pinfo") { return; }
+    if (mode !== "info" && mode !== "pinfo" && mode !== "iptvinfo") { return; }
     if (infoUi.kind === "play") { renderPlayInfo(); return; }
+    if (infoUi.kind === "iptv") { renderIptvInfo(); return; }
     var d = infoUi.data;
     var lcn = d ? d.lcn : infoUi.lcn;
     var name = d ? d.name : (infoChannelFor(lcn).name || "");
@@ -6361,21 +7967,229 @@
     });
   }
 
+  /* ---------- Internet TV Info overlay ----------------------------------- */
+
+  function iptvInfoBodyClass(on) {
+    var c = " " + String(document.body.className || "") + " ";
+    if (on) {
+      if (c.indexOf(" iptv-info ") < 0) {
+        document.body.className = (document.body.className ? document.body.className + " " : "") + "iptv-info";
+      }
+    } else if (c.indexOf(" iptv-info ") >= 0) {
+      document.body.className = c.replace(" iptv-info ", " ").replace(/^\s+|\s+$/g, "");
+    }
+  }
+
+  function iptvVideoStats() {
+    var v = $("iptvvideo");
+    var out = { rs: -1, w: 0, h: 0, ct: 0, buf: 0, paused: false, err: "" };
+    try {
+      if (v) {
+        out.rs = v.readyState;
+        out.w = v.videoWidth || 0;
+        out.h = v.videoHeight || 0;
+        out.ct = v.currentTime || 0;
+        out.paused = !!v.paused;
+        if (v.buffered && v.buffered.length) {
+          var end = v.buffered.end(v.buffered.length - 1);
+          out.buf = Math.max(0, end - out.ct);
+        }
+        if (v.error) { out.err = "code " + v.error.code; }
+      }
+    } catch (e) { }
+    return out;
+  }
+
+  function iptvReadyLabel(rs) {
+    switch (rs) {
+      case 0: return "nothing";
+      case 1: return "metadata";
+      case 2: return "loading";
+      case 3: return "future data";
+      case 4: return "enough data";
+    }
+    return "?";
+  }
+
+  function iptvStreamHost(raw) {
+    var m = String(raw || "").match(/^[a-z]+:\/\/([^\/?#]+)/i);
+    return m ? m[1] : "";
+  }
+
+  function iptvTimeFmt(sec) {
+    sec = Math.max(0, Math.floor(num(sec)));
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return (h ? (h + ":") : "") + (h && m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  function iptvHlsLevelLabel() {
+    try {
+      if (iptvUi.hls && iptvUi.hls.levels && iptvUi.hls.levels.length) {
+        var lv = iptvUi.hls.currentLevel;
+        if (lv >= 0 && iptvUi.hls.levels[lv] && iptvUi.hls.levels[lv].height) {
+          return iptvUi.hls.levels.length + "  \u00b7  " + iptvUi.hls.levels[lv].height + "p";
+        }
+        return iptvUi.hls.levels.length + "  \u00b7  auto";
+      }
+    } catch (e) { }
+    return "\u2014";
+  }
+
+  function iptvInfoTechLine(ch, st) {
+    var parts = [];
+    if (st.w && st.h) { parts.push(st.w + "\u00d7" + st.h); }
+    if (ch.quality) { parts.push(ch.quality); }
+    parts.push(iptvStreamKind(ch));
+    if (st.buf > 0) { parts.push("Buffer " + st.buf.toFixed(1) + "s"); }
+    if (ch.user_agent) { parts.push("custom UA"); }
+    if (iptvUi.retries) { parts.push("retries " + iptvUi.retries); }
+    return parts.join("  \u00b7  ");
+  }
+
+  function renderIptvInfo() {
+    if (mode !== "iptvinfo") { return; }
+    var ch = infoUi.iptvCh || iptvUi.ch || {};
+    var playlist = infoUi.iptvPlaylist || "";
+    var st = iptvVideoStats();
+    var nowSec = Math.floor(Date.now() / 1000);
+    $("ip-ch").textContent = "INTERNET TV  \u00b7  " + (ch.name || "Stream");
+    var tag = $("ip-tag");
+    tag.textContent = infoUi.view ? "ENGINEERING" : "INFO";
+    tag.className = "iptag" + (infoUi.view ? " eng" : "");
+    $("ip-clock").textContent = localClock(nowSec);
+    $("infop").className = infoUi.view ? "eng" : "";
+    var body = $("ip-body");
+    body.innerHTML = "";
+
+    if (!infoUi.view) {
+      var ipArt = el("div", "ip-art hidden"), ipArtImg = document.createElement("img");
+      ipArtImg.alt = "";
+      var ipArtGen = "/api/artwork?show=" + encodeURIComponent(ch.name || "Internet TV") + "&gen=1";
+      var artURL = ch.logo_cache || ch.logo || "";
+      var artUsingLogo = !!artURL;
+      ipArtImg.onload = function () { ipArt.className = "ip-art" + (artUsingLogo ? " logo" : ""); };
+      ipArtImg.onerror = function () {
+        if (artUsingLogo) {
+          artUsingLogo = false;
+          ipArt.className = "ip-art hidden";
+          ipArtImg.src = ipArtGen;
+          return;
+        }
+        ipArt.className = "ip-art hidden";
+      };
+      ipArtImg.src = artURL || ipArtGen;
+      ipArt.appendChild(ipArtImg);
+      body.appendChild(ipArt);
+      body.appendChild(el("div", "ip-title", ch.name || "Internet TV"));
+      var m = el("div", "ip-meta");
+      m.appendChild(el("b", "", iptvUi.paused ? "PAUSED" : "LIVE IPTV"));
+      if (ch.quality) { m.appendChild(document.createTextNode("  \u00b7  " + ch.quality)); }
+      m.appendChild(document.createTextNode("  \u00b7  " + iptvStreamKind(ch)));
+      if (ch.group) { m.appendChild(document.createTextNode("  \u00b7  " + ch.group)); }
+      body.appendChild(m);
+      if (st.w && st.h) {
+        body.appendChild(el("div", "ip-next", "Picture  " + st.w + "\u00d7" + st.h + (st.paused ? "  \u00b7  Paused" : "")));
+      }
+      var descParts = [];
+      if (playlist) { descParts.push("Playlist: " + playlist); }
+      descParts.push(ch.user_agent ? "Custom user-agent" : "Default browser user-agent");
+      if (ch.geo_blocked) { descParts.push("Marked geo-blocked"); }
+      if (ch.not_247) { descParts.push("Marked not 24/7"); }
+      body.appendChild(el("div", "ip-desc", descParts.join("  \u00b7  ")));
+      if (ch.source) { body.appendChild(el("div", "ip-next", "Source  " + ch.source)); }
+      body.appendChild(el("div", "ip-tech", iptvInfoTechLine(ch, st)));
+      $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  INTERNET TV";
+      $("ip-hint").textContent = iptvUi.paused
+        ? "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: resume  \u00b7  STOP: stop  \u00b7  BACK: close"
+        : "INFO: engineering  \u00b7  BACK: close";
+      return;
+    }
+
+    var eng = el("div", "ip-eng");
+    var c1 = el("div", "ip-ecol"), c2 = el("div", "ip-ecol"), c3 = el("div", "ip-ecol");
+    c1.appendChild(el("div", "ip-sec", "Stream"));
+    c1.appendChild(infoPanelRow("Playlist", playlist || "\u2014", "green"));
+    c1.appendChild(infoPanelRow("Channel", ch.name || "\u2014", "green"));
+    c1.appendChild(infoPanelRow("Group", ch.group || "\u2014"));
+    c1.appendChild(infoPanelRow("Quality", ch.quality || "unknown"));
+    c1.appendChild(infoPanelRow("Type", iptvStreamKind(ch) === "HLS" ? "HLS via hls.js" : "Direct stream"));
+    var flags = [];
+    if (ch.geo_blocked) { flags.push("geo-blocked"); }
+    if (ch.not_247) { flags.push("not 24/7"); }
+    if (ch.user_agent) { flags.push("custom UA"); }
+    c1.appendChild(infoPanelRow("Flags", flags.join(", ") || "none"));
+    if (ch.id) { c1.appendChild(infoPanelRow("ID", ch.id, "dim")); }
+
+    c2.appendChild(el("div", "ip-sec", "Playback"));
+    c2.appendChild(infoPanelRow("State", st.paused ? "PAUSED" : "PLAYING", st.paused ? "amber" : "green"));
+    c2.appendChild(infoPanelRow("Picture", (st.w && st.h) ? (st.w + "\u00d7" + st.h) : "\u2014"));
+    c2.appendChild(infoPanelRow("Ready", iptvReadyLabel(st.rs) + " (" + st.rs + ")"));
+    c2.appendChild(infoPanelRow("Buffer", st.buf.toFixed(1) + " s"));
+    c2.appendChild(infoPanelRow("Position", iptvTimeFmt(st.ct)));
+    c2.appendChild(infoPanelRow("Levels", iptvStreamKind(ch) === "HLS" ? iptvHlsLevelLabel() : "\u2014"));
+    c2.appendChild(infoPanelRow("Retries", String(iptvUi.retries || 0)));
+    c2.appendChild(infoPanelRow("Subtitles", "disabled"));
+    if (st.err) { c2.appendChild(infoPanelRow("Error", st.err, "amber")); }
+
+    c3.appendChild(el("div", "ip-sec", "Network / system"));
+    c3.appendChild(infoPanelRow("Upstream", ch.source || iptvStreamHost(ch.url) || "\u2014"));
+    c3.appendChild(infoPanelRow("User agent", ch.user_agent ? "custom (per entry)" : "HDFR default", ch.user_agent ? "green" : "dim"));
+    c3.appendChild(infoPanelRow("Referer", ch.referer || "\u2014", "dim"));
+    c3.appendChild(infoPanelRow("Origin", ch.origin || "\u2014", "dim"));
+    c3.appendChild(infoPanelRow("Clock", localDateLabel(nowSec) + "  " + localClock(nowSec) + "  " + infoTZ(), "green"));
+    c3.appendChild(infoPanelRow("HDFR", (daemon.version || "?") + "  \u00b7  Internet TV"));
+    c3.appendChild(infoPanelRow("Engine", iptvStreamKind(ch) === "HLS" ? "hls.js 1.2.0" : "native video"));
+    c3.appendChild(infoPanelRow("Source", "proxied via hdfrd", "dim"));
+    eng.appendChild(c1); eng.appendChild(c2); eng.appendChild(c3);
+    body.appendChild(eng);
+    $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  " + infoTZ();
+    $("ip-hint").textContent = iptvUi.paused
+      ? "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: resume  \u00b7  STOP: stop  \u00b7  BACK: close"
+      : "INFO: info view  \u00b7  BACK: close";
+  }
+
+  function openIptvInfo() {
+    if (mode !== "iptvplay" || !iptvUi.ch) { return; }
+    if (iptvUi.nowTimer) { clearTimeout(iptvUi.nowTimer); iptvUi.nowTimer = null; }
+    if ($("iptv-now")) { $("iptv-now").className = "hidden"; }
+    hideOsd(); hideMsg();
+    infoUi.open = true;
+    infoUi.kind = "iptv";
+    infoUi.view = 0;
+    infoUi.note = "";
+    infoUi.iptvCh = iptvUi.ch;
+    infoUi.iptvPlaylist = (iptvUi.current && iptvUi.current.name) || "";
+    infoUi.seq++;
+    mode = "iptvinfo";
+    iptvInfoBodyClass(true);
+    $("infop").className = "";
+    renderIptvInfo();
+    infoArmTimer();
+    infoStartTick();
+    log("iptvinfo: open id=" + iptvUi.ch.id + " name=" + JSON.stringify(iptvUi.ch.name || ""));
+  }
+
   function infoArmTimer() {
     if (infoUi.timer) { clearTimeout(infoUi.timer); infoUi.timer = null; }
     if (mode === "pinfo" && pb.mode === "paused") { return; } /* pause window stays until hidden/resumed */
+    if (mode === "iptvinfo" && iptvUi.paused) { return; } /* paused Info stays until BACK/OK/STOP */
     var ms = infoUi.view ? 60000 : 20000;
     infoUi.timer = setTimeout(function () {
-      if (mode === "info" || mode === "pinfo") { closeInfo(); }
+      if (mode === "info" || mode === "pinfo" || mode === "iptvinfo") { closeInfo(); }
     }, ms);
   }
 
   function infoStartTick() {
     if (infoUi.tick) { clearInterval(infoUi.tick); }
     infoUi.tick = setInterval(function () {
-      if (mode !== "info" && mode !== "pinfo") { return; }
+      if (mode !== "info" && mode !== "pinfo" && mode !== "iptvinfo") { return; }
       if (mode === "pinfo" && infoUi.kind === "play" && infoUi.view === 0) {
         renderPlayInfo();
+        return;
+      }
+      if (mode === "iptvinfo") {
+        var iclk = $("ip-clock");
+        if (iclk) { iclk.textContent = localClock(Math.floor(Date.now() / 1000)); }
         return;
       }
       var clock = $("ip-clock");
@@ -6385,6 +8199,7 @@
 
   function openInfo() {
     if (mode !== "live") { return; }
+    microClose();
     if (weakSig.active) { weakRestore(); log("info: blocked (weak signal)"); return; }
     if (tunePending) { log("info: deferred (tuning)"); return; }
     hideOsd(); hideMsg(); clearDigits();
@@ -6409,15 +8224,18 @@
   }
 
   function closeInfo() {
-    if (!infoUi.open && mode !== "info") { return; }
+    if (!infoUi.open && mode !== "info" && mode !== "iptvinfo") { return; }
     if (infoUi.timer) { clearTimeout(infoUi.timer); infoUi.timer = null; }
     if (infoUi.tick) { clearInterval(infoUi.tick); infoUi.tick = null; }
     infoUi.open = false;
     infoUi.seq++;
+    if (infoUi.kind === "iptv") { iptvInfoBodyClass(false); }
     $("infop").className = "hidden";
     if (mode === "info") { mode = "live"; }
     else if (mode === "pinfo") { mode = "play"; }
+    else if (mode === "iptvinfo") { mode = "iptvplay"; }
     if (infoUi.kind === "play") { infoUi.rec = null; infoUi.streams = null; infoUi.streamErr = ""; }
+    if (infoUi.kind === "iptv") { infoUi.iptvCh = null; infoUi.iptvPlaylist = ""; }
     if (infoUi.pausedWas && ts.mode === "paused") { showTsOsd(); }
     infoUi.pausedWas = false;
     log("info: close");
@@ -6440,6 +8258,11 @@
     },
     daemon: function () { return daemon; },
     key: function (kc) { handle(kc); },
+    shot: function (bg, cb) {
+      if (typeof bg === "function") { cb = bg; bg = "blob"; }
+      captureScreenUi(bg || "blob", cb || function () { });
+      return "capturing";
+    },
     ts: function () { return { active: ts.active, ready: ts.ready, mode: ts.mode, digits: digits }; },
     last: function () { return lastLcn; },
     pvr: function () { return { count: oldPvr.count, total: oldPvr.total, index: oldPvr.index, loaded: oldPvr.loaded }; },
@@ -6482,6 +8305,71 @@
         confirmMsg: recUi.confirm ? recUi.confirm.msg : "", confirmSel: recUi.confirm ? recUi.confirm.sel : -1 };
     },
     quick: function () { instantRecord(); },
+    iptv: function () {
+      var pls = [], chs = [];
+      for (var i = 0; i < iptvUi.playlists.length; i++) {
+        var p = iptvUi.playlists[i];
+        pls.push({ id: p.id, name: p.name, loading: p.loading ? 1 : 0, error: p.error || "", count: num(p.count), url: p.url || "" });
+      }
+      var rows = [];
+      for (var ri = 0; ri < iptvUi.rows.length && ri < 8; ri++) {
+        var row = iptvUi.rows[ri];
+        if (row.kind === "playlist") { rows.push({ kind: "playlist", id: row.playlist.id, name: row.playlist.name }); }
+        else { rows.push({ kind: "channel", id: row.ch.id, key: row.ch.key || "", name: row.ch.name, group: row.ch.group || "", quality: row.ch.quality || "", measured: row.ch.measured || "", fav: iptvFav(row.ch) ? 1 : 0, hidden: iptvHidden(row.ch) ? 1 : 0, ua: row.ch.user_agent ? 1 : 0, geo: row.ch.geo_blocked ? 1 : 0 }); }
+      }
+      for (var ci = 0; ci < iptvUi.channels.length && ci < 8; ci++) {
+        var ch = iptvUi.channels[ci];
+        chs.push({ id: ch.id, key: ch.key || "", name: ch.name, group: ch.group || "", quality: ch.quality || "", measured: ch.measured || "", ua: ch.user_agent ? 1 : 0, geo: ch.geo_blocked ? 1 : 0, hls: ch.hls ? 1 : 0, probe: ch.hls_probe ? 1 : 0 });
+      }
+      var cur = iptvUi.current || null;
+      var pop = iptvUi.pop ? {
+        name: iptvUi.pop.ch ? (iptvUi.pop.ch.name || "") : "", key: iptvUi.pop.ch ? (iptvUi.pop.ch.key || "") : "",
+        act: iptvUi.pop.act, actions: iptvUi.pop.ch ? iptvPopActions(iptvUi.pop.ch) : [], note: iptvUi.pop.note || "",
+        title: ($("gp-title") || {}).textContent || "", meta: ($("gp-meta") || {}).textContent || ""
+      } : null;
+      var nf = 0, nh = 0, kk;
+      for (kk in iptvUi.favs) { if (iptvUi.favs[kk]) { nf++; } }
+      for (kk in iptvUi.hidden) { if (iptvUi.hidden[kk]) { nh++; } }
+      return {
+        mode: mode, view: iptvUi.view, open: iptvUi.open,
+        sel: iptvUi.sel, top: iptvUi.top, focus: iptvUi.focus, opt: iptvUi.opt,
+        sort: iptvUi.sort, filter: iptvUi.filter, layout: iptvUi.layout,
+        loaded: iptvUi.loaded, err: iptvUi.err,
+        n: iptvUi.rows.length, total: iptvUi.channels.length,
+        favCount: nf, hiddenCount: nh, pop: pop,
+        playlists: pls,
+        current: cur ? { id: cur.id, name: cur.name || "", loading: cur.loading ? 1 : 0, error: cur.error || "", detailLoaded: cur.detailLoaded ? 1 : 0 } : null,
+        rows: rows, channels: chs,
+        playing: iptvUi.playing, id: iptvUi.ch ? iptvUi.ch.id : "",
+        name: iptvUi.ch ? (iptvUi.ch.name || "") : "", ua: iptvUi.ch ? (iptvUi.ch.user_agent || "") : "",
+        lcn: iptvUi.lcn, retries: iptvUi.retries,
+        paused: !!iptvUi.paused, pauseEnabled: iptvPauseAvailable(iptvUi.ch),
+        resDone: iptvUi.resDone ? 1 : 0, resLast: iptvUi.resLast || ""
+      };
+    },
+    iptvOpen: function () { if (mode === "live" || mode === "menu") { openIPTV(); } return mode; },
+    iptvPlaylist: function (id) { if (mode === "iptv" && iptvUi.view === "playlists") { iptvEnterPlaylist(id); } return mode; },
+    iptvPlay: function (i) {
+      if (mode === "iptv" && iptvUi.view === "channels" && iptvUi.rows.length) {
+        if (typeof i === "number" && i >= 0 && i < iptvUi.rows.length) { iptvUi.sel = i; }
+        var row = iptvUi.rows[iptvUi.sel];
+        if (row && row.kind === "channel") { iptvStart(row.ch); }
+      }
+      return mode;
+    },
+    iptvBack: function () { if (mode === "iptv") { iptvBack(); } return mode; },
+    iptvStop: function () { if (mode === "iptvplay" || mode === "iptvwait") { iptvStop(true, null); } return mode; },
+    micro: function () {
+      var sel = document.querySelector("#micro .miitem.sel");
+      return {
+        open: microUi.open, sel: microUi.sel, shown: $("micro") ? $("micro").className : "",
+        selected: sel ? sel.textContent : "",
+        items: MICRO_ITEMS.map ? MICRO_ITEMS.map(function (x) { return x.label; }) : [],
+        date: $("micro-date") ? $("micro-date").textContent : "",
+        time: $("micro-time") ? $("micro-time").textContent : "",
+        tsMode: ts.mode, tsActive: ts.active
+      };
+    },
     guide: function () {
       var row = guideSelRow(), p = guideSelProg();
       return { mode: mode, row: gd.sel, n: gd.rows.length, top: gd.top,
@@ -6504,6 +8392,7 @@
         next: d.next || "", video: b.video || "", audioN: b.audioN === undefined ? -1 : b.audioN,
         tracks: b.tracks || [], sigS: b.sigS === undefined ? -1 : b.sigS, sigQ: b.sigQ === undefined ? -1 : b.sigQ,
         loaded: !!infoUi.data, audioSel: infoUi.audioSel, note: infoUi.note,
+        iptvName: infoUi.iptvCh ? (infoUi.iptvCh.name || "") : "", iptvPlaylist: infoUi.iptvPlaylist || "",
         text: body ? body.textContent.slice(0, 500) : "" };
     },
     weak: function () {
@@ -6528,6 +8417,66 @@
     if (e && e.repeat) { return; }
     handle(kc);
     if (e && e.preventDefault) { e.preventDefault(); }
+  }
+
+  /* ---------- micro menu: bottom strip on live TV (DOWN toggles) ---------- */
+
+  var microUi = { open: false, sel: 0, timer: null };
+  var MICRO_ITEMS = [
+    { label: "Guide", act: function () { openGuide(); } },
+    { label: "Recordings", act: function () { openRecs(); } },
+    { label: "Scheduler", act: function () { openRecs(); openScheduler(); } },
+    { label: "Internet TV", act: function () { openIPTV(); } },
+    { label: "Settings", act: function () { openMenu(); } }
+  ];
+
+  function microRefresh() {
+    var d = new Date();
+    var days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    var mons = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    if ($("micro-date")) { $("micro-date").textContent = days[d.getDay()] + " " + mons[d.getMonth()] + " " + d.getDate(); }
+    if ($("micro-time")) { $("micro-time").textContent = p2(d.getHours()) + ":" + p2(d.getMinutes()); }
+    var items = document.querySelectorAll("#micro .miitem");
+    for (var i = 0; i < items.length; i++) {
+      items[i].className = "miitem" + (i === microUi.sel ? " sel" : "");
+    }
+  }
+
+  function microOpen() {
+    microUi.open = true;
+    microUi.sel = 0;
+    clearDigits(); hideOsd(); hideMsg(); weakHide();
+    if ($("micro")) { $("micro").className = ""; }
+    microRefresh();
+    if (microUi.timer) { clearInterval(microUi.timer); }
+    microUi.timer = setInterval(microRefresh, 1000);
+    log("micro: open");
+  }
+
+  function microClose() {
+    if (!microUi.open) { return; }
+    microUi.open = false;
+    if (microUi.timer) { clearInterval(microUi.timer); microUi.timer = null; }
+    if ($("micro")) { $("micro").className = "hidden"; }
+    log("micro: close");
+  }
+
+  function microToggle() {
+    if (microUi.open) { microClose(); } else { microOpen(); }
+  }
+
+  function microMove(d) {
+    microUi.sel = (microUi.sel + d + MICRO_ITEMS.length) % MICRO_ITEMS.length;
+    microRefresh();
+    log("micro: sel=" + microUi.sel + " " + MICRO_ITEMS[microUi.sel].label);
+  }
+
+  function microActivate() {
+    var it = MICRO_ITEMS[microUi.sel];
+    if (!it) { return; }
+    log("micro: activate " + it.label);
+    microClose();
+    it.act();
   }
 
   function handle(kc) {
@@ -6906,6 +8855,125 @@
       return;
     }
 
+    if (mode === "ipop") {
+      if (kc === K.UP || kc === K.LEFT) { iptvPopMove(-1); return; }
+      if (kc === K.DOWN || kc === K.RIGHT) { iptvPopMove(1); return; }
+      if (kc === K.OK) { activateIptvPop(); return; }
+      if (kc === K.BACK || kc === K.EXIT) { closeIptvPop(false); return; }
+      if (kc === K.MENU) { closeIptvPop(true); closeIPTV(); openMenu(); return; }
+      if (kc === K.GUIDE) { closeIptvPop(true); closeIPTV(); openGuide(); return; }
+      if (kc === K.APPS) { closeIptvPop(true); closeIPTV(); openRecs(); return; }
+      return;
+    }
+
+    if (mode === "iptv") {
+      if (iptvUi.focus === "opts" && iptvUi.view === "channels") {
+        var inopt = iptvOptDefs().length;
+        if (kc === K.BLUE) { iptvOptCycleKey("sort"); return; }
+        if (kc === K.GREEN) { iptvOptCycleKey("layout"); return; }
+        if (kc === K.RED) { iptvOptCycleKey("filter"); return; }
+        if (kc === K.LEFT) { iptvUi.opt = (iptvUi.opt + inopt - 1) % inopt; renderIptvOpts(); renderIptvFoot(); log("iptv: opt focus " + iptvUi.opt); return; }
+        if (kc === K.RIGHT) { iptvUi.opt = (iptvUi.opt + 1) % inopt; renderIptvOpts(); renderIptvFoot(); log("iptv: opt focus " + iptvUi.opt); return; }
+        if (kc === K.OK) { iptvOptCycle(); return; }
+        if (kc === K.DOWN || kc === K.BACK || kc === K.EXIT) { iptvUi.focus = "list"; renderIptvOpts(); renderIptvFoot(); log("iptv: focus list"); return; }
+        if (kc === K.APPS) { closeIPTV(); openRecs(); return; }
+        if (kc === K.GUIDE) { closeIPTV(); openGuide(); return; }
+        if (kc === K.MENU) { closeIPTV(); openMenu(); return; }
+        return;
+      }
+      if (iptvUi.view === "playlists") {
+        if (kc === K.UP) { iptvMove(-1); return; }
+        if (kc === K.DOWN) { iptvMove(1); return; }
+        if (kc === K.CHUP) { iptvMove(-IPTV_VIS); return; }
+        if (kc === K.CHDOWN) { iptvMove(IPTV_VIS); return; }
+        if (kc === K.OK) { iptvOpenSelected(); return; }
+        if (kc === K.BACK || kc === K.EXIT) { closeIPTV(); return; }
+        if (kc === K.MENU) { closeIPTV(); openMenu(); return; }
+        if (kc === K.GUIDE) { closeIPTV(); openGuide(); return; }
+        if (kc === K.APPS) { closeIPTV(); openRecs(); return; }
+        return;
+      }
+      if (kc === K.BLUE) { iptvOptCycleKey("sort"); return; }
+      if (kc === K.GREEN) { iptvOptCycleKey("layout"); return; }
+      if (kc === K.RED) { iptvOptCycleKey("filter"); return; }
+      if (iptvUi.current && iptvUi.current.error && !iptvUi.channels.length) {
+        if (kc === K.OK) { iptvRetryCurrent(); return; }
+        if (kc === K.BACK || kc === K.EXIT) { iptvBack(); return; }
+        if (kc === K.MENU) { closeIPTV(); openMenu(); return; }
+        if (kc === K.GUIDE) { closeIPTV(); openGuide(); return; }
+        if (kc === K.APPS) { closeIPTV(); openRecs(); return; }
+        return;
+      }
+      var igrid = (iptvUi.layout === "grid");
+      if (kc === K.UP) {
+        if (igrid && iptvUi.sel < iptvGridCols() && iptvUi.rows.length) {
+          iptvUi.focus = "opts"; iptvUi.opt = 0;
+          renderIptvOpts(); renderIptvFoot();
+          log("iptv: focus opts");
+          return;
+        }
+        if (!igrid && iptvUi.sel === 0 && iptvUi.rows.length) {
+          iptvUi.focus = "opts"; iptvUi.opt = 0;
+          renderIptvOpts(); renderIptvFoot();
+          log("iptv: focus opts");
+          return;
+        }
+        if (igrid) { iptvGridMove(0, -1); } else { iptvMove(-1); }
+        return;
+      }
+      if (kc === K.DOWN) { if (igrid) { iptvGridMove(0, 1); } else { iptvMove(1); } return; }
+      if (kc === K.LEFT) { if (igrid) { iptvGridMove(-1, 0); } return; }
+      if (kc === K.RIGHT) { if (igrid) { iptvGridMove(1, 0); } return; }
+      if (kc === K.CHUP) { if (igrid) { iptvGridMove(0, -iptvGridRows()); } else { iptvMove(-IPTV_VIS); } return; }
+      if (kc === K.CHDOWN) { if (igrid) { iptvGridMove(0, iptvGridRows()); } else { iptvMove(IPTV_VIS); } return; }
+      if (kc === K.OK) { iptvOpenSelected(); return; }
+      if (kc === K.BACK || kc === K.EXIT) { iptvBack(); return; }
+      if (kc === K.MENU) { closeIPTV(); openMenu(); return; }
+      if (kc === K.GUIDE) { closeIPTV(); openGuide(); return; }
+      if (kc === K.APPS) { closeIPTV(); openRecs(); return; }
+      return;
+    }
+
+    if (mode === "iptvwait" || mode === "iptvrestore") { return; }
+
+    if (mode === "iptvinfo") {
+      if (kc === K.INFO) {
+        infoUi.view = infoUi.view ? 0 : 1;
+        renderIptvInfo();
+        infoArmTimer();
+        log("iptvinfo: view=" + infoUi.view);
+        return;
+      }
+      if (kc === K.BACK || kc === K.EXIT) { closeInfo(); return; }
+      if (kc === K.LEFT) { if (iptvUi.paused) { iptvSeekPause(-30); } return; }
+      if (kc === K.RIGHT) { if (iptvUi.paused) { iptvSeekPause(30); } return; }
+      if (kc === K.OK) {
+        if (iptvUi.paused) { closeInfo(); iptvTogglePause(); }
+        return;
+      }
+      if (kc === K.PLAY) {
+        if (iptvUi.paused) { closeInfo(); iptvTogglePause(); }
+        else { closeInfo(); }
+        return;
+      }
+      if (kc === K.STOP) { closeInfo(); iptvStop(true, "page"); return; }
+      if (kc === K.MENU) { closeInfo(); iptvStop(true, "menu"); return; }
+      return;
+    }
+
+    if (mode === "iptvplay") {
+      if (kc === K.BACK || kc === K.EXIT || kc === K.STOP) { iptvStop(true, "page"); return; }
+      if (kc === K.MENU) { iptvStop(true, "menu"); return; }
+      if (kc === K.INFO) { openIptvInfo(); return; }
+      if (kc === K.OK) { iptvTogglePause(); return; }
+      if (kc === K.PLAY) { if (iptvPauseAvailable(iptvUi.ch)) { iptvTogglePause(); } return; }
+      if (kc === K.LEFT) { if (iptvUi.paused) { iptvSeekPause(-30); } return; }
+      if (kc === K.RIGHT) { if (iptvUi.paused) { iptvSeekPause(30); } return; }
+      if (kc === K.UP || kc === K.CHUP) { iptvSwitch(-1); return; }
+      if (kc === K.DOWN || kc === K.CHDOWN) { iptvSwitch(1); return; }
+      return;
+    }
+
     if (mode === "menu") {
       if (kc === K.GUIDE) { openGuide(); return; }
       if (kc === K.APPS) { openRecs(); return; }
@@ -6921,6 +8989,19 @@
     }
 
     /* live */
+    if (microUi.open) {
+      if (kc === K.LEFT) { microMove(-1); return; }
+      if (kc === K.RIGHT) { microMove(1); return; }
+      if (kc === K.OK) { microActivate(); return; }
+      if (kc === K.DOWN || kc === K.UP) { microClose(); return; }
+      if (kc === K.BACK || kc === K.EXIT) { microClose(); return; }
+      if (kc === K.MENU) { microClose(); openMenu(); return; }
+      if (kc === K.GUIDE) { microClose(); clearDigits(); hideOsd(); openGuide(); return; }
+      if (kc === K.APPS) { microClose(); openRecs(); return; }
+      if (kc === K.INFO) { microClose(); openInfo(); return; }
+      if (kc === K.PLAY) { tsTogglePause(); return; }
+      return;
+    }
     if (kc >= 48 && kc <= 57) { addDigit(kc - 48); return; }
     if (kc === K.REC) { liveRecKey(); return; }
     if (kc === K.APPS) { openRecs(); return; }
@@ -6931,14 +9012,24 @@
       openMenu();
       return;
     }
-    if (kc === K.OK || kc === K.UP) {
+    if (kc === K.OK) {
+      if (digits) { commitDigits(); return; }
+      hideOsd();
+      tsTogglePause();
+      return;
+    }
+    if (kc === K.UP) {
       if (digits) { commitDigits(); return; }
       openChPick();
       return;
     }
     if (kc === K.CHUP) { if (digits) { commitDigits(); return; } step(1); return; }
     if (kc === K.CHDOWN) { if (digits) { commitDigits(); return; } step(-1); return; }
-    if (kc === K.DOWN) { return; }
+    if (kc === K.DOWN) {
+      if (digits) { clearDigits(); hideOsd(); }
+      microToggle();
+      return;
+    }
     if (kc === K.PLAY) {
       if (digits) { clearDigits(); hideOsd(); }
       tsTogglePause();

@@ -551,6 +551,13 @@ func (h *hdhr) registerArtwork(mux *http.ServeMux) {
 			http.NotFound(w, r)
 			return
 		}
+		// gen=1 asks for the deterministic generated card only (used by the
+		// Internet TV grid tiles): never consult the artwork cache or start a
+		// TVmaze lookup for a stream name.
+		if r.URL.Query().Get("gen") == "1" {
+			serveGeneratedArt(w, name)
+			return
+		}
 		e := h.art.lookup(name)
 		if e == nil || !e.Found || e.File == "" {
 			// Trigger a background lookup on an explicit request too, but

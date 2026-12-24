@@ -111,6 +111,21 @@
   .filelist .n{font-family:ui-monospace,Menlo,Consolas,monospace}
   .okmark{color:var(--accent);font-weight:700}
   .badmark{color:var(--bad);font-weight:700}
+  .shotimg{max-width:100%;display:block;border:1px solid var(--line);border-radius:10px;background:#141a21 repeating-conic-gradient(#252c35 0% 25%, #151b22 0% 50%) 50% / 24px 24px}
+  select.bgsel{border:1px solid var(--line);background:#fff;border-radius:9px;padding:9px 10px;font:inherit;color:var(--fg)}
+  input[type=text],input[type=url]{border:1px solid var(--line);background:#fff;border-radius:9px;padding:9px 12px;font:inherit;min-width:0}
+  .toolbar input[type=text],.toolbar input[type=url]{flex:1;max-width:560px}
+  .plrow{display:grid;grid-template-columns:minmax(160px,240px) minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid #eef1f4}
+  .plrow:last-child{border-bottom:0}
+  .plrow input{width:100%;max-width:none}
+  .plrow .plmeta{grid-column:1/-1;color:var(--dim);font-size:13px;margin-top:-2px}
+  .shotrow{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid #eef1f4;font-size:13.5px}
+  .shotrow:last-child{border-bottom:0}
+  .shotrow .sname{flex:1 1 0;min-width:0;font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  a.btn{display:inline-block;background:var(--accent);color:#fff;border:0;border-radius:9px;padding:9px 18px;font-weight:600;text-decoration:none;cursor:pointer}
+  a.btn:hover{background:#096940}
+  a.btn.ghost{background:#fff;border:1px solid var(--line);border-radius:9px;padding:5px 12px;font-size:13px;font-weight:500;color:var(--dim)}
+  a.btn.ghost:hover{color:var(--fg)}
   @media (max-width:760px){ .foot{grid-template-columns:repeat(2,1fr)} .kv{grid-template-columns:130px 1fr} }
 </style>
 </head>
@@ -129,6 +144,8 @@
   <button class="on" data-go="status">Status</button>
   <button data-go="editor">LCN Editor</button>
   <button data-go="artwork">Artwork</button>
+  <button data-go="playlists">Playlists</button>
+  <button data-go="screenshots">Screenshots</button>
   <button data-go="software">Software</button>
 </nav>
 
@@ -211,6 +228,50 @@
   </div>
 </section>
 
+<section id="playlists">
+  <div class="card">
+    <h2>Internet TV playlists</h2>
+    <p class="note" style="margin-top:0">Playlists offered by the on-box <b>Internet TV</b> menu. Pre-seeded with two iptv-org Australian feeds; edit, remove or add your own. Changes apply to the TV page immediately (open Internet TV again to pick up the new list). A playlist is fetched by the box itself, so the URL must be reachable from it; use the raw <code>.m3u</code> file link (a <code>github.com/&hellip;/blob/&hellip;</code> link is converted automatically). If only one playlist exists the TV menu jumps straight into it; with several it shows the playlist picker.</p>
+    <div id="pl-list" class="sub">loading&hellip;</div>
+    <div class="toolbar" style="margin-top:14px;margin-bottom:0">
+      <button class="ghost" onclick="reloadPlaylists()">Reload playlists</button>
+      <span class="sub">Re-fetches every playlist from its source</span>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Add playlist</h2>
+    <div class="toolbar" style="margin-bottom:0">
+      <input type="text" id="pl-name" placeholder="Playlist name, e.g. Australia IPTV" maxlength="80">
+      <input type="text" id="pl-url" placeholder="https://raw.githubusercontent.com/…/playlist.m3u">
+      <button class="primary" onclick="addPlaylist()">Add</button>
+    </div>
+  </div>
+</section>
+
+<section id="screenshots">
+  <div class="card">
+    <h2>TV screenshots</h2>
+    <div class="kv">
+      <div class="k">Captures</div><div>The HDFR on-screen UI layer at the box&rsquo;s webview size (1280&times;720). The hardware video plane underneath is not part of this capture: choose a <b>blurry blob</b> generated backdrop for documentation, <b>transparent</b> to keep the PNG alpha for compositing in a paint package, or <b>black</b>.</div>
+    </div>
+    <div class="toolbar" style="margin-top:16px;margin-bottom:10px">
+      <button class="primary" id="shotbtn" onclick="takeShot()">Take screenshot</button>
+      <select class="bgsel" id="shotbg" title="Background under transparent UI areas">
+        <option value="blob">Blurry blob backdrop</option>
+        <option value="transparent">Transparent PNG</option>
+        <option value="black">Black</option>
+      </select>
+      <span class="sub" id="shotmsg"></span>
+    </div>
+    <div id="shotpreview" class="hidden"><img id="shotimg" class="shotimg" alt="Latest TV screenshot"></div>
+    <div class="toolbar" style="margin-top:10px">
+      <a id="shotdl" class="btn" style="display:none" href="#" download>Download PNG</a>
+    </div>
+    <h2 style="margin-top:18px">Saved screenshots</h2>
+    <div id="shotlist" class="sub">loading&hellip;</div>
+  </div>
+</section>
+
 <section id="software">
   <div class="card">
     <h2>Installed</h2>
@@ -264,9 +325,14 @@ nav.forEach(b=>b.onclick=()=>{
 function showTab(id){document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===id));
   const nb=document.querySelector('nav button[data-go="'+id+'"]'); if(nb){document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===nb));}
   if(id==='artwork'&&S&&typeof renderArtwork==='function'){ renderArtwork(); }
+  if(id==='playlists'&&typeof loadPlaylists==='function'){ loadPlaylists(); }
+  else if(typeof plTimer!=='undefined'){ clearTimeout(plTimer); }
+  if(id==='screenshots'&&typeof loadShots==='function'){ loadShots(); }
   if(id==='software'&&typeof refreshUpdate==='function'){ refreshUpdate(); }}
 window.addEventListener('hashchange',()=>showTab(location.hash.slice(1)||'status'));
-showTab(location.hash.slice(1)||'status');
+// The first showTab() call is at the end of this script: calling it here runs
+// tab loaders before their `let` state (S, U, tmr, ...) is initialised, which
+// threw a TDZ ReferenceError and aborted the rest of the script.
 
 let S=null, pending={}, editorBuilt=false;
 
@@ -538,6 +604,188 @@ async function clearTMDB(){
   await load();
 }
 
+/* ---------- TV screenshots ------------------------------------------------ */
+
+var SHOTS = [];
+
+function shotTime(t){
+  try{ return new Date(t * 1000).toLocaleString(); }catch(e){ return ''; }
+}
+
+function renderShots(){
+  const list = document.getElementById('shotlist');
+  if(!list){ return; }
+  const prev = document.getElementById('shotpreview'), img = document.getElementById('shotimg'), dl = document.getElementById('shotdl');
+  if(!SHOTS.length){
+    list.innerHTML = '<span class="sub">No screenshots yet. Press Take screenshot to capture what the TV page is showing.</span>';
+    if(prev){ prev.className = 'hidden'; }
+    if(dl){ dl.style.display = 'none'; }
+    return;
+  }
+  const latest = SHOTS[0];
+  img.src = latest.url + '?t=' + latest.mtime;
+  prev.className = '';
+  dl.href = latest.url + '?dl=1';
+  dl.setAttribute('download', latest.file);
+  dl.style.display = 'inline-block';
+  let html = '';
+  for(const it of SHOTS){
+    html += '<div class="shotrow"><div class="sname"><a href="'+esc(it.url)+'" target="_blank" rel="noopener">'+esc(it.file)+'</a> '
+      + '<span class="sub">'+esc(shotTime(it.mtime))+' &middot; '+Math.round(it.size/1024)+' KB</span></div>'
+      + '<a class="btn ghost" href="'+esc(it.url)+'?dl=1" download="'+esc(it.file)+'">Download</a></div>';
+  }
+  list.innerHTML = html;
+}
+
+async function loadShots(){
+  try{
+    const r = await fetch('/api/ui/screenshots', {cache:'no-store'});
+    if(!r.ok){ throw new Error('HTTP '+r.status); }
+    const j = await r.json();
+    SHOTS = j.items || [];
+  }catch(e){
+    const list = document.getElementById('shotlist');
+    if(list){ list.innerHTML = '<span class="sub">Could not load screenshots: '+esc(e.message||e)+'</span>'; }
+    return;
+  }
+  renderShots();
+}
+
+async function takeShot(){
+  const btn = document.getElementById('shotbtn'), msg = document.getElementById('shotmsg');
+  if(btn){ btn.disabled = true; }
+  if(msg){ msg.textContent = 'Capturing\u2026'; }
+  try{
+    const bg = (document.getElementById('shotbg') || {}).value || 'blob';
+    const r = await fetch('/api/ui/screenshot?bg='+encodeURIComponent(bg), {method:'POST'});
+    if(!r.ok){ if(msg){ msg.textContent = 'Failed: ' + (await r.text()); } return; }
+    const j = await r.json();
+    if(msg){ msg.textContent = 'Captured ' + j.file; }
+    await loadShots();
+    toast('Screenshot saved');
+  }catch(e){
+    if(msg){ msg.textContent = 'Failed: ' + (e.message || e); }
+  }finally{
+    if(btn){ btn.disabled = false; }
+  }
+}
+
+/* ---------- Internet TV playlists ---------------------------------------- */
+
+let PL = [], plTimer = null;
+
+function renderPlaylists(){
+  const box = document.getElementById('pl-list');
+  if(!box){ return; }
+  if(!PL.length){
+    box.innerHTML = '<span class="sub">No playlists configured. Add one below and it will appear in the on-box Internet TV menu.</span>';
+    return;
+  }
+  let html = '';
+  PL.forEach((p, i) => {
+    let st = '';
+    if(p.loading){ st = '<span class="pill warn">loading&hellip;</span>'; }
+    else if(p.error){ st = '<span class="pill bad">error</span> ' + esc(p.error); }
+    else {
+      st = '<span class="pill ok">' + (p.count || 0) + ' channel' + ((p.count || 0) === 1 ? '' : 's') + '</span>' +
+           (p.updated ? ' <span class="sub">updated ' + esc(shotTime(p.updated)) + '</span>' : '');
+    }
+    html += '<div class="plrow">' +
+      '<input type="text" id="pl-n-' + i + '" value="' + esc(p.name) + '" placeholder="Playlist name">' +
+      '<input type="text" id="pl-u-' + i + '" value="' + esc(p.url) + '" placeholder="https://…/playlist.m3u">' +
+      '<button class="ghost small" onclick="savePlaylist(' + i + ')">Save</button>' +
+      '<button class="ghost small" onclick="removePlaylist(' + i + ')">Remove</button>' +
+      '<div class="plmeta">' + st + '</div></div>';
+  });
+  box.innerHTML = html;
+}
+
+function schedulePlPoll(){
+  clearTimeout(plTimer);
+  if((location.hash.slice(1) || '') !== 'playlists'){ return; }
+  if(PL.some(p => p.loading)){ plTimer = setTimeout(() => loadPlaylists(), 1500); }
+}
+
+async function loadPlaylists(){
+  const box = document.getElementById('pl-list');
+  if(!box){ return; }
+  try{
+    const r = await fetch('/api/ui/iptv/playlists', {cache:'no-store'});
+    if(!r.ok){ throw new Error('HTTP ' + r.status); }
+    const j = await r.json();
+    PL = j.playlists || [];
+  }catch(e){
+    box.innerHTML = '<span class="pill bad">daemon unreachable</span> <span class="sub">' + esc(e.message || e) + '</span>';
+    return;
+  }
+  renderPlaylists();
+  schedulePlPoll();
+}
+
+async function postPlaylists(list){
+  const r = await fetch('/api/ui/iptv/playlists', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({playlists: list})});
+  if(!r.ok){ throw new Error((await r.text()).trim() || ('HTTP ' + r.status)); }
+  const j = await r.json();
+  PL = j.playlists || [];
+  renderPlaylists();
+  schedulePlPoll();
+}
+
+function plPayload(skip){
+  const out = [];
+  PL.forEach((p, k) => { if(k !== skip){ out.push({id: p.id, name: p.name, url: p.url}); } });
+  return out;
+}
+
+async function savePlaylist(i){
+  const p = PL[i];
+  if(!p){ return; }
+  const name = ((document.getElementById('pl-n-' + i) || {}).value || '').trim();
+  const url = ((document.getElementById('pl-u-' + i) || {}).value || '').trim();
+  if(!name || !url){ toast('Name and URL are both required'); return; }
+  const list = plPayload(-1);
+  list[i] = {id: p.id, name: name, url: url};
+  try{
+    await postPlaylists(list);
+    toast('Playlist saved');
+  }catch(e){ toast('Save failed: ' + e.message); }
+}
+
+async function removePlaylist(i){
+  const p = PL[i];
+  if(!p){ return; }
+  if(!confirm('Remove the playlist "' + p.name + '"?\n\nThe on-box Internet TV menu will stop offering it.')){ return; }
+  try{
+    await postPlaylists(plPayload(i));
+    toast('Playlist removed');
+  }catch(e){ toast('Remove failed: ' + e.message); }
+}
+
+async function addPlaylist(){
+  const n = document.getElementById('pl-name'), u = document.getElementById('pl-url');
+  const name = (n.value || '').trim(), url = (u.value || '').trim();
+  if(!name || !url){ toast('Enter a playlist name and URL'); return; }
+  const list = plPayload(-1);
+  list.push({name: name, url: url});
+  try{
+    await postPlaylists(list);
+    n.value = ''; u.value = '';
+    toast('Playlist added');
+  }catch(e){ toast('Add failed: ' + e.message); }
+}
+
+async function reloadPlaylists(){
+  try{
+    const r = await fetch('/api/ui/iptv/reload', {method:'POST'});
+    if(!r.ok){ throw new Error((await r.text()).trim() || ('HTTP ' + r.status)); }
+    const j = await r.json();
+    PL = j.playlists || [];
+    renderPlaylists(); schedulePlPoll();
+    toast('Reloading playlists…');
+  }catch(e){ toast('Reload failed: ' + e.message); }
+}
+
 function deviceName(s){
   var n=String(s||'').replace(/^\s*FetchTV\s*/i,'').trim();
   return n||'HDFetchRun';
@@ -781,6 +1029,7 @@ function doRollback(id,v){
   drop.addEventListener('drop',e=>{ const f=e.dataTransfer.files&&e.dataTransfer.files[0]; setDropFile(f); });
   drop.addEventListener('click',e=>{ if(e.target===drop){ input.click(); } });
 })();
+showTab(location.hash.slice(1)||'status');
 </script>
 </body>
 </html>

@@ -648,7 +648,7 @@ html, body {
   -webkit-justify-content: center; justify-content: center;
 }
 #gpop .gpcard {
-  width: 760px; max-height: 900px;
+  width: 988px; max-height: 900px;
   background: #0c1116; border: 1px solid #2b3b4a; border-radius: 14px;
   padding: 22px 26px; box-sizing: border-box; overflow: hidden;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
@@ -659,6 +659,7 @@ html, body {
 }
 #gpop .gpart.hidden { display: none; }
 #gpop .gpart img { display: block; width: 100%; height: 100%; object-fit: cover; }
+#gpop .gpart.chlogo img { object-fit: contain; padding: 8px; box-sizing: border-box; }
 #gpop .gpdesc { clear: both; }
 #gpop .gpmeta { font-size: 28px; font-weight: 700; color: #57d9a3; }
 #gpop .gptitle { font-size: 52px; font-weight: 800; line-height: 1.15; color: #ffffff; margin-top: 6px; max-height: 124px; overflow: hidden; }
@@ -682,14 +683,63 @@ html, body {
   display: -webkit-box; display: -webkit-flex; display: flex;
 }
 #gpop .gpact {
-  width: 170px; -webkit-flex: none; flex: none; box-sizing: border-box;
+  width: 240px; -webkit-flex: none; flex: none; box-sizing: border-box;
   margin-right: 10px; padding: 10px 0; text-align: center;
   border: 1px solid #1e2c38; background: #111a22; border-radius: 9px;
   font-size: 30px; font-weight: 700; color: #dfe7ee;
+  white-space: nowrap; overflow: hidden;
 }
 #gpop .gpact.sel { background: #1b5643; border-color: #57d9a3; color: #ffffff; }
 #gpop .gpnote { margin-top: 8px; min-height: 36px; font-size: 26px; color: #ffcf6b; }
 #gpop .gphint { margin-top: 10px; font-size: 23px; color: #73808d; }
+
+/* ---------- micro menu: bottom strip over live TV ----------------------- */
+
+#micro {
+  left: 0; right: 0; bottom: 0; z-index: 40;
+  background: rgba(5, 9, 13, 0.88);
+  border-top: 1px solid #1c2833;
+  padding: 16px 48px 20px 48px;
+  box-sizing: border-box;
+  color: #dfe7ee;
+}
+#micro .mihead {
+  position: relative;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: baseline; align-items: baseline;
+  -webkit-justify-content: space-between; justify-content: space-between;
+  height: 42px;
+}
+#micro .mimenu { color: #57d9a3; font-size: 32px; font-weight: 800; letter-spacing: 0.3px; line-height: 42px; }
+#micro .midate {
+  position: absolute; left: 0; right: 0; top: 0;
+  text-align: center; pointer-events: none;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 28px; font-weight: 600; color: #f2f6fa; line-height: 42px;
+}
+#micro .mitime {
+  font-family: Menlo, Consolas, monospace;
+  font-size: 28px; font-weight: 600; color: #f2f6fa; line-height: 42px;
+}
+#micro .miline { margin-top: 10px; border-top: 2px solid #57d9a3; }
+#micro .mirow {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  margin-top: 14px;
+}
+#micro .mitems {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+}
+#micro .miitem {
+  padding: 8px 16px;
+  border: 2px solid transparent; border-radius: 8px;
+  font-size: 30px; font-weight: 700; color: #dfe7ee;
+  white-space: nowrap;
+}
+#micro .miitem.sel { background: #12362d; border-color: #57d9a3; color: #ffffff; }
+#micro .mibar { color: #57d9a3; font-size: 30px; font-weight: 400; padding: 0 4px; opacity: 0.75; }
+#micro .mispacer { -webkit-flex: 1 1 auto; flex: 1 1 auto; }
 
 /* ---------- toast ------------------------------------------------------- */
 
@@ -875,12 +925,15 @@ html, body {
 /* show page */
 #recs .rshowhead {
   display: -webkit-box; display: -webkit-flex; display: flex;
-  -webkit-align-items: flex-start; align-items: flex-start;
+  -webkit-align-items: stretch; align-items: stretch;
   margin-bottom: 8px;
 }
 #recs .rshowcov {
   -webkit-flex: none; flex: none;
-  width: 164px; height: 94px; margin-right: 16px;
+  -webkit-align-self: stretch; align-self: stretch;
+  width: auto; height: auto; min-height: 94px;
+  aspect-ratio: 16 / 9;
+  margin-right: 18px;
   border-radius: 8px; background: #101a22; border: 1px solid #1c2833;
   overflow: hidden;
   display: -webkit-box; display: -webkit-flex; display: flex;
@@ -1169,6 +1222,7 @@ html, body {
 }
 #infop .ip-art.hidden { display: none; }
 #infop .ip-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
+#infop .ip-art.logo img { object-fit: contain; padding: 6px; box-sizing: border-box; }
 #infop.eng { padding-bottom: 8px; }
 #infop .ip-eng {
   display: -webkit-box; display: -webkit-flex; display: flex;
@@ -1184,34 +1238,40 @@ html, body {
   padding-left: 18px;
 }
 #infop .ip-sec {
-  margin: 0 0 4px 0;
+  margin: 0 0 3px 0;
   font-family: Menlo, Consolas, monospace;
-  font-size: 21px;
+  font-size: 18px;
   font-weight: 800;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.1em;
   color: #57d9a3;
   text-transform: uppercase;
 }
-#infop .ip-sec.sp { margin-top: 9px; }
+#infop .ip-sec.sp { margin-top: 7px; }
 #infop .ip-row {
   display: -webkit-box; display: -webkit-flex; display: flex;
   font-family: Menlo, Consolas, monospace;
-  font-size: 24px;
-  line-height: 1.5;
+  font-size: 19px;
+  line-height: 1.45;
 }
 #infop .ip-k {
   -webkit-flex: none; flex: none;
-  width: 72px;
+  width: 128px;
+  padding-right: 8px;
+  box-sizing: content-box;
   color: #7f92a3;
-  font-size: 21px;
-  letter-spacing: 0.04em;
-  padding-top: 1px;
+  font-size: 16px;
+  letter-spacing: 0.03em;
+  padding-top: 2px;
   text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 #infop .ip-v {
   -webkit-flex: 1 1 auto; flex: 1 1 auto;
   min-width: 0;
   color: #edf5fb;
+  font-size: 19px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1222,7 +1282,7 @@ html, body {
 #infop .ip-sub {
   margin: 1px 0 5px 0;
   font-family: Menlo, Consolas, monospace;
-  font-size: 22px;
+  font-size: 18px;
   line-height: 1.4;
   color: #8d9aa7;
   white-space: nowrap;
@@ -1230,9 +1290,9 @@ html, body {
   text-overflow: ellipsis;
 }
 #infop .ip-track {
-  margin-left: 72px;
+  margin-left: 136px;
   font-family: Menlo, Consolas, monospace;
-  font-size: 23px;
+  font-size: 19px;
   line-height: 1.45;
   color: #cbd6e0;
   white-space: nowrap;
@@ -1250,9 +1310,9 @@ html, body {
   color: #57d9a3;
 }
 #infop .ip-audiohint {
-  margin-left: 72px;
+  margin-left: 136px;
   color: #7f92a3;
-  font-size: 20px;
+  font-size: 16px;
 }
 
 /* ---------- weak-signal guard message ---------------------------------- */
@@ -1307,6 +1367,206 @@ html, body {
 }
 
 
+/* ---------- Internet TV (IPTV): same panel layout as Recordings ---------- */
+
+#iptv {
+  position: fixed;
+  left: 40px; right: 40px; top: 34px; bottom: 34px;
+  z-index: 15;
+  background: rgba(8, 10, 13, 0.95);
+  border: 1px solid #263140;
+  border-radius: 14px;
+  color: #dfe7ee;
+  padding: 20px 26px 10px 26px;
+  box-sizing: border-box;
+  overflow: hidden;
+  display: -webkit-box;
+  display: -webkit-flex;
+  display: flex;
+  -webkit-box-orient: vertical;
+  -webkit-box-direction: normal;
+  -webkit-flex-direction: column;
+  flex-direction: column;
+}
+#iptv .ihead {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: baseline; align-items: baseline;
+  border-bottom: 2px solid #57d9a3;
+  padding-bottom: 11px;
+}
+#iptv .ibrand { font-size: 46px; font-weight: 800; color: #57d9a3; letter-spacing: 0.4px; }
+#iptv .isub { margin-left: 14px; font-size: 30px; color: #8d9aa7; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#iptv .iclock { margin-left: auto; font-family: Menlo, Consolas, monospace; font-size: 40px; font-weight: 700; color: #ffffff; }
+#iptv .ropts {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  margin-top: 8px;
+  padding: 3px 0 7px 0;
+  border-bottom: 1px solid #1e262f;
+  height: 60px;
+  box-sizing: border-box;
+}
+#iptv .ropt {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  padding: 3px 8px;
+  margin-right: 16px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+#iptv .ropt.focus { border-color: #57d9a3; background: rgba(87, 217, 163, 0.08); }
+#iptv .ropt .olabel {
+  font-size: 23px; font-weight: 800; letter-spacing: 0.08em;
+  text-transform: uppercase; color: #8d9aa7; margin-right: 7px;
+}
+#iptv .ropt .olabel .odot { font-size: 20px; line-height: 1; margin-right: 5px; vertical-align: 1px; }
+#iptv .ropt .olabel .odot.blue { color: #4ea8ff; }
+#iptv .ropt .olabel .odot.yellow { color: #ffcf6b; }
+#iptv .ropt .olabel .odot.green { color: #57d9a3; }
+#iptv .ropt .olabel .odot.red { color: #ff6b6b; }
+#iptv .ropt .oval {
+  font-size: 26px; font-weight: 700;
+  padding: 3px 9px; margin-right: 3px;
+  border-radius: 6px;
+  border: 1px solid #1c2833; background: #101820; color: #8fa2b2;
+}
+#iptv .ropt .oval.on { background: #dfe9f1; border-color: #ffffff; color: #07100c; }
+#iptv .ropt.focus .oval.on { background: #57d9a3; border-color: #57d9a3; color: #06110d; }
+#iptv .ibody {
+  -webkit-box-flex: 1; -webkit-flex: 1; flex: 1;
+  margin-top: 8px; margin-bottom: 4px; overflow: hidden;
+  position: relative;
+}
+#iptv .ifoot {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  border-top: 1px solid #1e262f;
+  padding-top: 7px;
+  font-size: 25px; color: #73808d;
+  min-height: 18px;
+}
+#iptv .irow {
+  height: 116px; margin-bottom: 7px; box-sizing: border-box;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  background: #0c141b; border: 1px solid #1c2833; border-radius: 9px;
+  padding: 0 16px 0 12px;
+}
+#iptv .irow.sel { background: #12362d; border-color: #57d9a3; }
+#iptv .ileft {
+  -webkit-flex: none; flex: none; width: 430px; min-width: 0;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+}
+#iptv .ilogo {
+  -webkit-flex: none; flex: none;
+  width: 82px; height: 44px; margin-right: 12px;
+  border-radius: 5px; background: #0e161d; border: 1px solid #1c2833;
+  overflow: hidden;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#iptv .ilogo img { max-width: 78px; max-height: 40px; display: block; }
+#iptv .ilogo img.art { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: contain; }
+#iptv .ilogo .iinit { font-size: 30px; font-weight: 800; color: #8fa2b2; }
+#iptv .icol1 { -webkit-flex: 1 1 0; flex: 1 1 0; min-width: 0; }
+#iptv .ichan { font-size: 30px; font-weight: 700; color: #e8eef4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#iptv .iwhen { font-size: 25px; color: #8fa2b2; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#iptv .iwatch { font-size: 22px; font-weight: 800; letter-spacing: 0.05em; color: #57d9a3; margin-top: 3px; white-space: nowrap; }
+#iptv .iwatch.dim { color: #73808d; }
+#iptv .icol2 {
+  -webkit-box-flex: 1; -webkit-flex: 1 1 0; flex: 1 1 0; min-width: 0;
+  padding-left: 18px; border-left: 1px solid #1c2833;
+}
+#iptv .ittl { font-size: 40px; font-weight: 700; color: #f2f6fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#iptv .imeta { font-size: 26px; color: #8fa2b2; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#iptv .istat {
+  display: inline-block; padding: 1px 7px; margin-right: 6px; border-radius: 4px;
+  font-size: 21px; font-weight: 800; letter-spacing: 0.06em;
+  vertical-align: 1px;
+}
+#iptv .istat.geo { background: #3a1818; border: 1px solid #8a2f2f; color: #ff9b9b; }
+#iptv .istat.n247 { background: #3a2f18; border: 1px solid #8a6d2f; color: #ffcf6b; }
+#iptv .istat.ua { background: rgba(87, 217, 163, 0.14); border: 1px solid rgba(87, 217, 163, 0.55); color: #cfe9df; }
+#iptv .istat.hls { background: #102030; border: 1px solid #2b4a63; color: #9cc7e8; }
+#iptv .iempty { padding: 180px 0 0 0; text-align: center; color: #8fa2b2; font-size: 34px; }
+
+/* IPTV grid view: same cards as Recordings, covers are generated artwork */
+#iptv .igrid {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-flex-wrap: wrap; flex-wrap: wrap;
+  -webkit-align-content: flex-start; align-content: flex-start;
+}
+#iptv .igcell {
+  width: 272px; height: 240px; margin-right: 12px; margin-bottom: 12px;
+  box-sizing: border-box;
+  background: #0c141b; border: 1px solid #1c2833; border-radius: 10px;
+  overflow: hidden;
+}
+#iptv .igcell.sel { background: #12362d; border-color: #57d9a3; }
+#iptv .igcov {
+  position: relative; height: 128px; width: 100%;
+  background: #101a22; border-bottom: 1px solid #1c2833;
+  overflow: hidden;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#iptv .igcov img.art { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; display: block; }
+#iptv .igcov img.chlogo { object-fit: contain; padding: 8px; box-sizing: border-box; }
+#iptv .igcov .iginit { font-size: 80px; font-weight: 800; color: #2c465a; }
+#iptv .igbadge {
+  position: absolute; right: 7px; top: 7px;
+  background: #12362d; border: 1px solid #57d9a3; color: #57d9a3;
+  border-radius: 5px; padding: 2px 7px; font-size: 22px; font-weight: 800;
+}
+#iptv .igfav {
+  position: absolute; left: 8px; top: 6px; z-index: 2;
+  color: #ff4d6d; font-size: 38px; line-height: 1;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+#iptv .ifav { color: #ff4d6d; font-size: 34px; margin-right: 8px; line-height: 1; }
+#iptv .igttl { padding: 9px 12px 0 12px; font-size: 32px; font-weight: 700; color: #f2f6fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#iptv .igmeta { padding: 4px 12px 0 12px; font-size: 24px; color: #8fa2b2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#iptv .igsub { padding: 3px 12px 0 12px; font-size: 22px; font-weight: 700; color: #57d9a3; letter-spacing: 0.04em; white-space: nowrap; overflow: hidden; }
+#iptv .igsub.flag { color: #ff9b9b; }
+
+  body.iptv-info #stage { z-index: 300; }
+
+#iptvvideo-wrap {
+  position: fixed;
+  left: 0; top: 0;
+  width: 100%; height: 100%;
+  z-index: 200;
+  background: #000;
+}
+#iptvvideo {
+  display: block;
+  width: 100%; height: 100%;
+  background: #000;
+  object-fit: contain;
+}
+#iptv-now {
+  position: absolute;
+  left: 44px; bottom: 44px;
+  padding: 16px 26px;
+  background: rgba(0, 0, 0, 0.82);
+  border-left: 4px solid #57d9a3;
+  color: #fff;
+}
+#iptv-now-name { font-size: 40px; font-weight: 800; }
+#iptv-now-sub { margin-top: 4px; font-size: 25px; color: #c3d0db; }
+#iptv-pause {
+  position: absolute;
+  right: 44px; top: 36px;
+  padding: 14px 26px;
+  background: rgba(0, 0, 0, 0.82);
+  border-left: 4px solid #57d9a3;
+  color: #fff;
+}
+#iptv-pause-title { font-size: 38px; font-weight: 800; letter-spacing: 0.08em; }
+#iptv-pause-sub { margin-top: 4px; font-size: 24px; color: #c3d0db; }
+
 /* Every top-level screen must be positioned inside #stage, not the viewport:
    the per-screen rules above use position: fixed, which would otherwise escape
    (or half-escape) the scaled stage in the old takin WebKit. */
@@ -1344,8 +1604,9 @@ body.native-guide #guide .gcell.gap .gct { font-size: 15px; }
 body.native-guide #guide .gnow { width: 1px; }
 body.native-guide #guide .gempty { padding: 120px 0 0 0; font-size: 21px; }
 body.native-guide #guide .gfoot { left: 16px; right: 16px; bottom: 8px; font-size: 16px; }
-body.native-guide #gpop .gpcard { width: 507px; max-height: 600px; border-radius: 9px; padding: 15px 17px; }
+body.native-guide #gpop .gpcard { width: 660px; max-height: 600px; border-radius: 9px; padding: 15px 17px; }
 body.native-guide #gpop .gpart { width: 150px; height: 84px; margin: 0 0 8px 12px; border-radius: 6px; }
+body.native-guide #gpop .gpart.chlogo img { padding: 5px; }
 body.native-guide #gpop .gpmeta { font-size: 19px; }
 body.native-guide #gpop .gptitle { font-size: 35px; margin-top: 4px; max-height: 83px; }
 body.native-guide #gpop .gpdetail { margin-top: 5px; font-size: 19px; min-height: 27px; }
@@ -1354,6 +1615,6 @@ body.native-guide #gpop .gp-rating { padding: 1px 6px; margin-right: 5px; border
 body.native-guide #gpop .gp-lib { padding: 1px 6px; border-radius: 3px; font-size: 16px; }
 body.native-guide #gpop .gpdesc { margin-top: 5px; font-size: 19px; max-height: 107px; }
 body.native-guide #gpop .gpactions { margin-top: 11px; }
-body.native-guide #gpop .gpact { width: 113px; margin-right: 7px; padding: 7px 0; border-radius: 6px; font-size: 20px; }
+body.native-guide #gpop .gpact { width: 165px; margin-right: 7px; padding: 7px 0; border-radius: 6px; font-size: 20px; }
 body.native-guide #gpop .gpnote { margin-top: 5px; min-height: 24px; font-size: 17px; }
 body.native-guide #gpop .gphint { margin-top: 7px; font-size: 15px; }

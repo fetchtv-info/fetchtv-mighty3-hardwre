@@ -219,6 +219,9 @@ func (g *GuideStore) refresh() error {
 	if url == "" {
 		return errors.New("no guide feed configured (guide_city or guide_url)")
 	}
+	if !isLoopbackURL(url) && !waitForInternet("guide", g.log, netWaitTimeoutDefault) {
+		return errors.New("network not available")
+	}
 	body, err := g.fetch(url)
 	if err != nil {
 		return err
@@ -329,7 +332,16 @@ func (g *GuideStore) Loop() {
 		if due {
 			g.RefreshAsync()
 		}
-		time.Sleep(guideCheckEvery)
+		sleep := guideCheckEvery
+		g.mu.Lock()
+		sizeNow := g.status.Size
+		g.mu.Unlock()
+		// No guide cached yet (cold boot, failed download): come back soon
+		// instead of leaving the box guideless for a full check interval.
+		if sizeNow == 0 {
+			sleep = 20 * time.Second
+		}
+		time.Sleep(sleep)
 	}
 }
 

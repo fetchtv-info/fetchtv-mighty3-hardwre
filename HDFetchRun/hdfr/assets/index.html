@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>HDFetchRun</title>
-<link rel="stylesheet" href="/ui.css?v=84">
+<link rel="stylesheet" href="/ui.css?v=95">
 </head>
 <body>
 <div id="stage">
@@ -34,6 +34,25 @@
     <div class="cp-prog" id="cp-next-prog"></div><div class="cp-next" id="cp-next-next"></div></div></div>
 </div>
 <div id="cp-clock" class="hidden"></div>
+
+<div id="micro" class="hidden">
+  <div class="mihead">
+    <div class="mimenu">Menu</div>
+    <div class="midate" id="micro-date"></div>
+    <div class="mitime" id="micro-time"></div>
+  </div>
+  <div class="miline"></div>
+  <div class="mirow">
+    <div class="mitems">
+      <span class="miitem" data-mi="0">Guide</span><span class="mibar">|</span>
+      <span class="miitem" data-mi="1">Recordings</span><span class="mibar">|</span>
+      <span class="miitem" data-mi="2">Scheduler</span><span class="mibar">|</span>
+      <span class="miitem" data-mi="3">Internet TV</span>
+    </div>
+    <div class="mispacer"></div>
+    <span class="miitem" data-mi="4">Settings</span>
+  </div>
+</div>
 
 <div id="toast" class="hidden"></div>
 
@@ -103,6 +122,17 @@
   </div>
 </div>
 
+<div id="iptv" class="hidden">
+  <div class="ihead">
+    <div class="ibrand">Internet TV</div>
+    <div class="isub" id="iptv-sub"></div>
+    <div class="iclock" id="iptv-clock"></div>
+  </div>
+  <div class="ropts" id="iptv-opts"></div>
+  <div class="ibody" id="iptv-body"></div>
+  <div class="ifoot" id="iptv-foot"></div>
+</div>
+
 <div id="infop" class="hidden">
   <div class="iphead">
     <div class="ipch" id="ip-ch"></div>
@@ -142,6 +172,18 @@
 <div id="msg" class="hidden"></div>
 </div>
 
-<script src="/app.js?v=81"></script>
+<div id="iptvvideo-wrap" class="hidden">
+  <video id="iptvvideo" playsinline muted></video>
+  <div id="iptv-pause" class="hidden">
+    <div id="iptv-pause-title">PAUSED</div>
+    <div id="iptv-pause-sub">OK / PLAY: resume</div>
+  </div>
+  <div id="iptv-now" class="hidden">
+    <div id="iptv-now-name"></div>
+    <div id="iptv-now-sub"></div>
+  </div>
+</div>
+
+<script src="/app.js?v=103"></script>
 </body>
 </html>

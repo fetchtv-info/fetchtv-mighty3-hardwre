@@ -13,7 +13,7 @@ PROGRESS=${HDFI_PROGRESS:-}
 progress() { [ -n "$PROGRESS" ] && echo "$*" >> "$PROGRESS" 2>/dev/null; return 0; }
 fail() { progress "stage=failed $*"; echo "install: $*" >&2; exit 1; }
 
-for f in hdfrd config.json index.html app.js ui.css boot.html boot.sh install.sh uninstall.sh; do
+for f in hdfrd config.json index.html app.js ui.css hls-1.2.0.min.js boot.html boot.sh install.sh uninstall.sh; do
     [ -r "$STAGE/$f" ] || fail "no $f in $STAGE"
 done
 progress "stage=payload_verified"
@@ -22,13 +22,14 @@ mkdir -p "$ROOT/logs" "$ROOT/backup" || fail "cannot create $ROOT"
 if [ -r "$STAGE/ca-bundle.pem" ]; then
     mkdir -p "$ROOT/certs" && cp "$STAGE/ca-bundle.pem" "$ROOT/certs/ca-bundle.pem" || fail "copy CA bundle"
 fi
-rm -f "$ROOT/hdfrd.new" "$ROOT/hdpump.new" "$ROOT/app.js.new" "$ROOT/index.html.new" "$ROOT/ui.css.new" "$ROOT/boot.html.new" "$ROOT/boot.sh.new" "$ROOT/install.sh.new" "$ROOT/uninstall.sh.new" 2>/dev/null
+rm -f "$ROOT/hdfrd.new" "$ROOT/hdpump.new" "$ROOT/app.js.new" "$ROOT/index.html.new" "$ROOT/ui.css.new" "$ROOT/hls-1.2.0.min.js.new" "$ROOT/boot.html.new" "$ROOT/boot.sh.new" "$ROOT/install.sh.new" "$ROOT/uninstall.sh.new" 2>/dev/null
 
 cp "$STAGE/hdfrd"      "$ROOT/hdfrd.new"     || fail "copy hdfrd (no space on /root?)"
 cp "$STAGE/config.json" "$ROOT/config.json.default" || fail "copy config"
 cp "$STAGE/index.html" "$ROOT/index.html.new" || fail "copy index"
 cp "$STAGE/app.js"     "$ROOT/app.js.new"    || fail "copy app.js"
 cp "$STAGE/ui.css"     "$ROOT/ui.css.new"    || fail "copy ui.css"
+cp "$STAGE/hls-1.2.0.min.js" "$ROOT/hls-1.2.0.min.js.new" || fail "copy hls-1.2.0.min.js"
 cp "$STAGE/boot.html"  "$ROOT/boot.html.new" || fail "copy boot.html"
 cp "$STAGE/boot.sh"    "$ROOT/boot.sh.new"   || fail "copy boot.sh"
 chmod 755 "$ROOT/hdfrd.new" "$ROOT/boot.sh.new"
@@ -41,6 +42,7 @@ fi
 mv "$ROOT/index.html.new" "$ROOT/index.html"   || fail "install index"
 mv "$ROOT/app.js.new" "$ROOT/app.js"           || fail "install app.js"
 mv "$ROOT/ui.css.new" "$ROOT/ui.css"           || fail "install ui.css"
+mv "$ROOT/hls-1.2.0.min.js.new" "$ROOT/hls-1.2.0.min.js" || fail "install hls-1.2.0.min.js"
 mv "$ROOT/boot.html.new" "$ROOT/boot.html"     || fail "install boot.html"
 mv "$ROOT/boot.sh.new" "$ROOT/boot.sh"         || fail "install boot.sh"
 progress "stage=files"

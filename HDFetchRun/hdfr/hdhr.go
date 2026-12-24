@@ -127,6 +127,7 @@ type hdhr struct {
 	cmds      *cmdQueue
 	log       *Logger
 	cfgPath   string
+	iptv      *iptvStore
 
 	// cfgGood is the last config that parsed and validated. The menu rewrites
 	// config.json on every change, so a half-written file or a typo must not
@@ -146,8 +147,8 @@ type hdhr struct {
 	port    int
 	guide   *GuideStore
 	eit     *eitStore
-	recs    *recManager // hdpump recordings + metadata
-	art     *artStore   // TVmaze artwork cache
+	recs    *recManager   // hdpump recordings + metadata
+	art     *artStore     // TVmaze artwork cache
 	sched   *schedManager // guide schedules + series rules
 
 	mu       sync.Mutex
