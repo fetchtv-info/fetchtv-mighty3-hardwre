@@ -4626,6 +4626,7 @@
       var cD = actionRow("Display", displayLabel(), openDisplayPicker);
       var c2 = actionRow("Stream limit", limitLabel(daemon.max_stream_h || 0), openLimitPicker);
       var c3 = actionRow("Debug harness", daemon.debug ? "on \u00b7 applies at next boot" : "off", toggleDebug);
+      var cC = actionRow("HDMI-CEC", daemon.cec ? "on \u00b7 HDFR remote" : "off", toggleCEC);
       var c4 = actionRow("Live buffer", tsLenLabel(num(daemon.ts_buffer_min) || 30), openTsLenPicker);
       var c5 = actionRow("Record pre-pad", padLabel(num(daemon.rec_pre_pad_min)), function () { openPadPicker("pre"); });
       var c6 = actionRow("Record post-pad", padLabel(num(daemon.rec_post_pad_min)), function () { openPadPicker("post"); });
@@ -4640,10 +4641,11 @@
       }
       ccol.appendChild(c2);
       ccol.appendChild(c3);
+      ccol.appendChild(cC);
       ccol.appendChild(c4);
       ccol.appendChild(c5);
       ccol.appendChild(c6);
-      acts.push(c2, c3, c4, c5, c6);
+      acts.push(c2, c3, cC, c4, c5, c6);
       if (oldPvrHasItems()) {
         var cOld = actionRow("Delete old recordings", oldPvrSummary(), askDeleteOldPvr);
         ccol.appendChild(cOld);
@@ -5370,6 +5372,27 @@
         log("debug toggle failed: " + x.status);
       }
     };
+    x.send();
+  }
+
+  function toggleCEC() {
+    var want = !daemon.cec;
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/cec?enabled=" + (want ? 1 : 0), true);
+    x.timeout = 5000;
+    x.onload = function () {
+      if (x.status === 200) {
+        var d = null;
+        try { d = JSON.parse(x.responseText); } catch (e) { }
+        daemon.cec = d && typeof d.cec === "boolean" ? d.cec : want;
+        log("cec setting -> " + (daemon.cec ? "on" : "off"));
+        if (daemon.cec) { setTimeout(cecEnsure, 100); } else { cecStop(); }
+        buildMenu();
+      } else {
+        log("cec toggle failed: " + x.status);
+      }
+    };
+    x.onerror = x.ontimeout = function () { log("cec toggle request failed"); };
     x.send();
   }
 
@@ -8882,6 +8905,22 @@
     },
     daemon: function () { return daemon; },
     key: function (kc) { handle(kc); },
+    cecProbe: function () {
+      var names = ["Ag_HDMI_setSTBCECInfo", "Ag_HDMI_getSTBCECInfo", "Ag_HDMI_CECInit",
+        "Ag_HDMI_getCECMs", "Ag_HDMI_sendCECMs", "Ag_HDMI_disableSTBCEC"];
+      var out = {};
+      for (var i = 0; i < names.length; i++) {
+        var f = p ? p[names[i]] : null;
+        out[names[i]] = f ? { type: typeof f, length: f.length, src: String(f).slice(0, 80) } : null;
+      }
+      return out;
+    },
+    cecCall: function (fn, args) { return call(fn, args); },
+    cec: function () {
+      return { started: cecUi.started, ready: cecUi.ready, phys: cecUi.phys, last: cecUi.last,
+        frames: cecUi.frames, keys: cecUi.keys, err: cecUi.err, timer: !!cecUi.timer,
+        cfg: !!(daemon && daemon.cec) };
+    },
     shot: function (bg, cb) {
       if (typeof bg === "function") { cb = bg; bg = "blob"; }
       captureScreenUi(bg || "blob", cb || function () { });
@@ -9111,6 +9150,87 @@
     log("micro: activate " + it.label);
     microClose();
     it.act();
+  }
+
+  /* ---------- HDMI-CEC bridge (opt-in, config key "cec") ---------------- */
+
+  var cecUi = { started: false, ready: false, timer: null, last: "", keys: 0, frames: 0, phys: "", err: "", initAt: 0 };
+  var CEC_KEYMAP = { "00": K.OK, "01": K.UP, "02": K.DOWN, "03": K.LEFT, "04": K.RIGHT, "0D": K.BACK };
+
+  function cecParsePhysical() {
+    try {
+      var s = String(call("Ag_HDMI_getSTBCECInfo", [1]) || "");
+      var m = /physicalAddr:([0-9a-fA-F]{4})/.exec(s);
+      return m ? m[1].toUpperCase() : "";
+    } catch (e) { return ""; }
+  }
+
+  function cecStart() {
+    if (cecUi.started || !p) { return; }
+    if (typeof p.Ag_HDMI_CECInit !== "function" || typeof p.Ag_HDMI_setSTBCECInfo !== "function" ||
+        typeof p.Ag_HDMI_getCECMs !== "function") {
+      cecUi.err = "Ag_HDMI_CEC missing";
+      log("cec: unavailable (" + cecUi.err + ")");
+      return;
+    }
+    cecUi.started = true;
+    var setr = call("Ag_HDMI_setSTBCECInfo", ["HDFR", "870102"]);
+    var init = call("Ag_HDMI_CECInit", []);
+    var ok = (init === 0 || String(init) === "0");
+    cecUi.ready = ok;
+    cecUi.initAt = Date.now();
+    if (!ok) {
+      cecUi.err = "CECInit=" + init;
+      log("cec: init failed init=" + init + " set=" + setr);
+      return;
+    }
+    cecUi.phys = cecParsePhysical();
+    var active = "skip";
+    if (cecUi.phys && cecUi.phys !== "0000" && typeof p.Ag_HDMI_sendCECMs === "function") {
+      active = call("Ag_HDMI_sendCECMs", ["82" + cecUi.phys]);
+      log("cec: active source 82" + cecUi.phys + " -> " + active);
+    }
+    try { cecUi.last = String(call("Ag_HDMI_getCECMs", [])); } catch (e) { cecUi.last = ""; }
+    if (cecUi.timer) { clearInterval(cecUi.timer); }
+    cecUi.timer = setInterval(cecPoll, 80);
+    log("cec: started name=HDFR phys=" + cecUi.phys + " set=" + setr + " init=" + init +
+      " active=" + active + " last=" + cecUi.last);
+  }
+
+  function cecStop() {
+    if (cecUi.timer) { clearInterval(cecUi.timer); cecUi.timer = null; }
+    if (cecUi.started) { log("cec: poll stopped"); }
+    cecUi.started = false;
+    cecUi.ready = false;
+  }
+
+  function cecPoll() {
+    if (!cecUi.ready || !p) { return; }
+    var s;
+    try { s = String(call("Ag_HDMI_getCECMs", [])); } catch (e) { return; }
+    if (!s || s === "-1" || s === cecUi.last || s.indexOf("throw:") === 0) { return; }
+    cecUi.last = s;
+    cecUi.frames++;
+    var u = s.toUpperCase();
+    if (u.length >= 4 && u.slice(0, 2) === "44") {
+      var op = u.slice(2, 4);
+      var k = CEC_KEYMAP[op];
+      if (typeof k === "number") {
+        cecUi.keys++;
+        log("cec: key " + u + " -> " + op);
+        if (mode !== "boot" && mode !== "error") { handle(k); }
+      } else {
+        log("cec: unmapped " + u);
+      }
+    }
+  }
+
+  function cecEnsure() {
+    if (daemon && daemon.cec) {
+      if (!cecUi.started) { cecStart(); }
+    } else if (cecUi.started) {
+      cecStop();
+    }
   }
 
   function handle(kc) {
@@ -9773,6 +9893,7 @@
       if (mode === "tslen") { renderTsLen(); }
       if (mode === "recpre" || mode === "recpost") { renderPad(); }
       if (mode === "weaksig") { renderWeakThreshold(); }
+      cecEnsure();
     };
     x.send();
   }
@@ -9849,6 +9970,7 @@
     var winR = call("Ag_video_setWindow", [0, 0, screen.width, screen.height]);
     log("boot: init=" + initR + " setWindow(" + screen.width + "x" + screen.height + ")=" + winR);
     try { bootApplyDisplay(); } catch (e3) { }
+    setTimeout(cecEnsure, 1500);
 
     var n = readChannels();
     if (!n) {

@@ -32,6 +32,12 @@ type Config struct {
 	LogMaxBytes  int64  `json:"log_max_bytes"`
 	LogKeep      int    `json:"log_keep"`
 	Debug        bool   `json:"debug"`
+	// CEC enables the on-box HDMI-CEC bridge: the page initialises the
+	// archimage CEC stack, advertises HDFR as the OSD name and Active Source,
+	// then maps incoming TV-remote User Control frames to HDFR keys. Off by
+	// default because CEC initialisation lives in the vendor HAL and has
+	// previously needed a reboot to clear after a wedged state.
+	CEC bool `json:"cec"`
 	// GuideOffset is added to the LCN to form the GuideNumber in /lineup.json.
 	// 0 (the default) advertises the LCN as the number clients see. It exists
 	// because media servers key channels by number: if another tuner already uses

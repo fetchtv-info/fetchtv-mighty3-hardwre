@@ -282,6 +282,7 @@ func serveHTTP(root string) error {
 			"friendly_name":         cur.FriendlyName,
 			"device_id":             cur.DeviceID,
 			"debug":                 cur.Debug,
+			"cec":                   cur.CEC,
 			"uptime_s":              int(time.Since(started).Seconds()),
 			"cmds_pending":          pending,
 			"last_report":           last,
@@ -568,6 +569,26 @@ func serveHTTP(root string) error {
 		log.Printf("debug harness set to %v by %s", set, r.RemoteAddr)
 		writeJSON(w, map[string]any{"debug": cur.Debug})
 	})
+
+	mux.HandleFunc("/api/cec", controlGuard(func(w http.ResponseWriter, r *http.Request) {
+		cur, err := loadConfig(cfgPath)
+		if err != nil {
+			http.Error(w, "config unreadable", http.StatusInternalServerError)
+			return
+		}
+		set, err := strconv.ParseBool(r.URL.Query().Get("enabled"))
+		if err != nil {
+			writeJSON(w, map[string]any{"cec": cur.CEC, "error": "enabled=0|1 required"})
+			return
+		}
+		cur.CEC = set
+		if err := saveConfig(cfgPath, cur); err != nil {
+			http.Error(w, "cannot save config", http.StatusInternalServerError)
+			return
+		}
+		log.Printf("cec bridge set to %v by %s", set, r.RemoteAddr)
+		writeJSON(w, map[string]any{"cec": cur.CEC})
+	}))
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sw := &statusWriter{ResponseWriter: w, code: 200}
