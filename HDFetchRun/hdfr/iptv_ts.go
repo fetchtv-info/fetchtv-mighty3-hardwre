@@ -33,10 +33,14 @@ import (
 //   - if the paused point is evicted by the bounded ring, playback jumps to
 //     the live edge instead.
 const (
-	// The ring holds a 10-minute pause buffer plus enough history for one
-	// published playlist window (~45 s) so playback stays smooth while delayed.
+	// Single 10-minute sliding window; there is no separate pause-buffer limit
+	// from the page's point of view (0.9.69). Legacy server-side pause fields
+	// keep tsPauseBufferMax for old API/tests only.
 	tsPauseBufferMax  = 10 * time.Minute
-	tsMaxBufferDur    = tsPauseBufferMax + 45*time.Second
+	// The ring itself is the only buffer: a flat 10-minute window, with no
+	// extra publish/lead margin (0.9.69). Pausing holds the playhead until it
+	// reaches the oldest retained segment, then the page reloads at live.
+	tsMaxBufferDur    = 10 * time.Minute
 	tsMaxBufferB      = 512 << 20
 	tsIdleTimeout     = 90 * time.Second
 	tsPausedIdle      = 15 * time.Minute
@@ -1407,30 +1411,16 @@ func (sess *tsSession) hiddenLagLocked() float64 {
 func (sess *tsSession) playlistAt(now time.Time) []byte {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	sess.updatePublishedLocked(now)
 	if len(sess.segs) == 0 {
 		return []byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n")
 	}
-	endIdx := -1
-	for i, seg := range sess.segs {
-		if seg.Seq == sess.publishedEndSeq {
-			endIdx = i
-			break
-		}
-	}
-	if endIdx < 0 {
-		endIdx = len(sess.segs) - 1
-		sess.publishedEndSeq = sess.segs[endIdx].Seq
-	}
-	windowSec := math.Max(30, sess.targetDur*4)
-	startIdx := endIdx
-	dur := sess.segs[endIdx].Duration
-	count := 1
-	for startIdx > 0 && (dur < windowSec || count < 3) && count < 20 {
-		startIdx--
-		dur += sess.segs[startIdx].Duration
-		count++
-	}
+	// Serve the whole ring as a standard sliding live playlist (oldest
+	// retained segment .. newest ingested segment). Playback position is
+	// owned by the client: hls.js and <video> handle pause/resume/seek
+	// within this window, while the poller keeps appending and evicting.
+	// No fake published edge / catch-up schedule is involved (0.9.67).
+	startIdx := 0
+	endIdx := len(sess.segs) - 1
 	segList := sess.segs[startIdx : endIdx+1]
 	td := int(math.Ceil(sess.targetDur))
 	if td < 1 {
@@ -1494,6 +1484,8 @@ func (sess *tsSession) statusJSON(now time.Time) map[string]any {
 		"auto_resumed":         sess.autoResumed,
 		"buffer_sec":           totalDur,
 		"buffer_bytes":         totalBytes,
+		"ring_max_sec":         tsMaxBufferDur.Seconds(),
+		"pause_max_sec":        tsPauseBufferMax.Seconds(),
 		"segments":             len(sess.segs),
 		"lag_sec":              sess.hiddenLagLocked(),
 		"published_end":        sess.publishedEndSeq,

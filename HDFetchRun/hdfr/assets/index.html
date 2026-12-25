@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>HDFetchRun</title>
-<link rel="stylesheet" href="/ui.css?v=95">
+<link rel="stylesheet" href="/ui.css?v=103">
 </head>
 <body>
 <div id="stage">
@@ -25,12 +25,15 @@
 <div id="chpick" class="hidden">
   <div class="cp-box cp-side" id="cp-prev"><i class="cp-fill" id="cp-prev-fill"></i><div class="cp-in">
     <div class="cp-top"><span class="cp-lcn" id="cp-prev-lcn"></span><span class="cp-name" id="cp-prev-name"></span></div>
+    <div class="cp-meta" id="cp-prev-meta"></div>
     <div class="cp-prog" id="cp-prev-prog"></div><div class="cp-next" id="cp-prev-next"></div></div></div>
   <div class="cp-box cp-mid" id="cp-cur"><i class="cp-fill" id="cp-cur-fill"></i><div class="cp-in">
     <div class="cp-top"><span class="cp-lcn" id="cp-cur-lcn"></span><span class="cp-name" id="cp-cur-name"></span></div>
+    <div class="cp-meta" id="cp-cur-meta"></div>
     <div class="cp-prog" id="cp-cur-prog"></div><div class="cp-next" id="cp-cur-next"></div></div></div>
   <div class="cp-box cp-side" id="cp-next"><i class="cp-fill" id="cp-next-fill"></i><div class="cp-in">
     <div class="cp-top"><span class="cp-lcn" id="cp-next-lcn"></span><span class="cp-name" id="cp-next-name"></span></div>
+    <div class="cp-meta" id="cp-next-meta"></div>
     <div class="cp-prog" id="cp-next-prog"></div><div class="cp-next" id="cp-next-next"></div></div></div>
 </div>
 <div id="cp-clock" class="hidden"></div>
@@ -144,6 +147,7 @@
     <span class="ipfoot-l" id="ip-foot"></span>
     <span class="iphint" id="ip-hint"></span>
   </div>
+  <div id="ip-cd"></div>
 </div>
 
 <div id="menu" class="hidden">
@@ -174,16 +178,12 @@
 
 <div id="iptvvideo-wrap" class="hidden">
   <video id="iptvvideo" playsinline muted></video>
-  <div id="iptv-pause" class="hidden">
-    <div id="iptv-pause-title">PAUSED</div>
-    <div id="iptv-pause-sub">OK / PLAY: resume</div>
-  </div>
   <div id="iptv-now" class="hidden">
     <div id="iptv-now-name"></div>
     <div id="iptv-now-sub"></div>
   </div>
 </div>
 
-<script src="/app.js?v=103"></script>
+<script src="/app.js?v=124"></script>
 </body>
 </html>

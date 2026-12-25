@@ -36,16 +36,16 @@ type pendingNet struct {
 }
 
 type networkInfo struct {
-	Iface   string   `json:"iface"`
-	MAC     string   `json:"mac"`
-	IPv4    string   `json:"ip"`
-	Mask    string   `json:"mask"`
-	Prefix  int      `json:"prefix"`
-	Gateway string   `json:"gateway"`
-	DNS     []string `json:"dns"`
-	Mode    string   `json:"mode"`  // "dhcp" or "manual"
-	LinkUp  bool     `json:"link_up"`
-	WiFi    bool     `json:"wifi"`  // this product has no usable Wi-Fi
+	Iface   string      `json:"iface"`
+	MAC     string      `json:"mac"`
+	IPv4    string      `json:"ip"`
+	Mask    string      `json:"mask"`
+	Prefix  int         `json:"prefix"`
+	Gateway string      `json:"gateway"`
+	DNS     []string    `json:"dns"`
+	Mode    string      `json:"mode"` // "dhcp" or "manual"
+	LinkUp  bool        `json:"link_up"`
+	WiFi    bool        `json:"wifi"` // this product has no usable Wi-Fi
 	Pending *pendingNet `json:"pending,omitempty"`
 	/* File is what /root/yx_config_network.ini says whenever it holds a static
 	   configuration - whether or not it matches the interface. The editor seeds
@@ -56,7 +56,7 @@ type networkInfo struct {
 // readNetworkIni returns the key/value pairs of the vendor's network file.
 func readNetworkIni() map[string]string {
 	out := map[string]string{}
-	raw, err := os.ReadFile(networkIniPath)
+	raw, err := os.ReadFile(networkIniFile)
 	if err != nil {
 		return out
 	}
@@ -115,7 +115,7 @@ func networkState(ifaceName string) networkInfo {
 	ini := readNetworkIni()
 	info.Mode = "dhcp"
 	if ini["network_type"] == "0" {
-		info.Mode = "manual"   /* 0 = static, 1 = DHCP on this product */
+		info.Mode = "manual" /* 0 = static, 1 = DHCP on this product */
 	}
 
 	ifi, err := net.InterfaceByName(ifaceName)
@@ -142,8 +142,16 @@ func networkState(ifaceName string) networkInfo {
 
 	info.Gateway = defaultRouteGateway(ifaceName)
 
-	if ini["network_type"] == "0" && ini["ip_address"] != "" && ini["submask"] != "" {
-		p := &pendingNet{Mode: "manual", IP: ini["ip_address"], Mask: ini["submask"],
+	// The vendor's stock template and takin.elf use netmask_address; our
+	// earlier builds wrote submask, which the vendor ignored (leaving a
+	// /32 255.255.255.255 mask and no route to the gateway). Read either,
+	// prefer the vendor key.
+	mask := ini["netmask_address"]
+	if mask == "" {
+		mask = ini["submask"]
+	}
+	if ini["network_type"] == "0" && ini["ip_address"] != "" && mask != "" {
+		p := &pendingNet{Mode: "manual", IP: ini["ip_address"], Mask: mask,
 			Gateway: ini["gate_address"], DNS: ini["dns1"]}
 		if p.DNS == "0.0.0.0" {
 			p.DNS = ""
@@ -284,9 +292,10 @@ func writeNetworkIni(mode, ip, mask, gw, dns string) (string, error) {
 	   network_type=1 kept DHCP even with ip_address set, and switching it to 0
 	   brought the box up on the configured address. */
 	set := map[string]string{
-		"network_type": "1",
-		"gate_address": "0.0.0.0",
-		"dns1":         "0.0.0.0",
+		"network_type":    "1",
+		"gate_address":    "0.0.0.0",
+		"dns1":            "0.0.0.0",
+		"netmask_address": "",
 	}
 	if mode == "manual" {
 		set["network_type"] = "0"
@@ -295,6 +304,7 @@ func writeNetworkIni(mode, ip, mask, gw, dns string) (string, error) {
 		if dns == "" {
 			set["dns1"] = "0.0.0.0"
 		}
+		set["netmask_address"] = mask
 	}
 
 	lines := strings.Split(string(raw), "\n")
@@ -304,17 +314,19 @@ func writeNetworkIni(mode, ip, mask, gw, dns string) (string, error) {
 	for _, line := range lines {
 		trimmed := strings.TrimRight(line, "\r")
 		if strings.TrimSpace(trimmed) == "" {
-			continue   /* the vendor file has blank lines; they only accumulate */
+			continue /* the vendor file has blank lines; they only accumulate */
 		}
 		k, _, ok := strings.Cut(trimmed, "=")
 		key := strings.TrimSpace(k)
-		if ok && set[key] != "" {
-			out = append(out, key+"="+set[key])
-			seen[key] = true
-			continue
-		}
-		if ok && drop[key] {
-			continue   /* re-added below only in manual mode, never duplicated */
+		if ok {
+			if v, managed := set[key]; managed {
+				out = append(out, key+"="+v)
+				seen[key] = true
+				continue
+			}
+			if drop[key] {
+				continue /* legacy/submask keys are re-added below only in manual mode */
+			}
 		}
 		out = append(out, trimmed)
 	}
@@ -323,9 +335,10 @@ func writeNetworkIni(mode, ip, mask, gw, dns string) (string, error) {
 			out = append(out, k+"="+v)
 		}
 	}
-	// Static address and mask are our own keys; the vendor file may not know them.
+	// Static address is our own key; the vendor file may not know it. The
+	// mask goes in the vendor's netmask_address key (set above), not submask.
 	if mode == "manual" {
-		out = append(out, "ip_address="+ip, "submask="+mask)
+		out = append(out, "ip_address="+ip)
 	}
 	if err := os.WriteFile(networkIniFile, []byte(strings.Join(out, "\n")+"\n"), 0o644); err != nil {
 		return backup, err

@@ -103,6 +103,7 @@
     pollTimer: null,
     gen: 0, ch: null, hls: null, playing: false,
     lcn: 0, nowTimer: null, retries: 0, scriptLoading: false, retryTimer: null, directFallback: false, paused: false, statusPoll: null, statusAlert: "",
+    lastCt: -1, lastCtAt: 0, recoverTimer: null, tsStatus: null, tsDenied: "",
     favs: {}, hidden: {}, pop: null,
     resTimer: null, resArmed: false, resDone: false, resLast: ""
   };
@@ -569,6 +570,53 @@
     log("ts: stop why=" + (why || "") + " r=" + r + (force ? " (forced)" : ""));
   }
 
+  /* In-place timeshift Info updates: rebuild only the moving text/bar so the
+     artwork <img> is never recreated (which flashed/reloaded it every second). */
+  function liveInfoHeaderText() {
+    var d = infoUi.data;
+    var lcn = d ? d.lcn : infoUi.lcn;
+    var name = d ? d.name : (infoChannelFor(lcn).name || "");
+    var src = d ? d.source : "";
+    var tsPaused = (ts.mode === "paused");
+    var tsSeeking = (ts.seekTarget !== null);
+    var tsBehind = (ts.mode === "behind");
+    return "CH " + lcn + (src === "eit" ? " (EIT)" : "") + " \u00b7 " + name +
+      (tsPaused ? "  \u00b7  PAUSED" : (tsSeeking ? "  \u00b7  SEEKING" : (tsBehind ? "  \u00b7  BEHIND LIVE" : "")));
+  }
+
+  function updateLiveTsInfo() {
+    if (mode !== "info" || infoUi.kind !== "live" || infoUi.view) { return; }
+    var posEl = $("ip-ts-pos"), fillEl = $("ip-ts-fill"), stEl = $("ip-ts-state");
+    if (!posEl && !fillEl) { return; }
+    var tq = tsPosition();
+    var tsPaused = (ts.mode === "paused");
+    var tsSeeking = (ts.seekTarget !== null);
+    var tsBehind = (ts.mode === "behind");
+    $("ip-ch").textContent = liveInfoHeaderText();
+    if (stEl) {
+      stEl.className = tsPaused ? "ip-paused" : "";
+      stEl.textContent = tsPaused ? "Paused" : (tsSeeking ? "Seeking" : "Behind live");
+    }
+    if (posEl) {
+      posEl.textContent = " " + tsFmt(tq.pos) + " / " + tsFmt(tq.rec) +
+        "  \u00b7  " + tsFmt(tq.behind) + " behind live";
+    }
+    if (fillEl) {
+      fillEl.style.width = (tq.rec > 0 ? Math.max(0, Math.min(100, (tq.pos / tq.rec) * 100)) : 0).toFixed(1) + "%";
+    }
+  }
+
+  function livePauseInfoRefresh() {
+    if (ts.mode !== "paused" && ts.seekTarget === null && ts.mode !== "behind") { return; }
+    if (mode === "info" && infoUi.kind === "live") {
+      if (!infoUi.view && ($("ip-ts-pos") || $("ip-ts-fill"))) { updateLiveTsInfo(); }
+      else { renderInfo(); }
+      infoArmTimer();
+      return;
+    }
+    if (mode === "live") { openInfo(); }
+  }
+
   function tsTogglePause() {
     /* Second press while a pause is still pending cancels it. */
     if (ts.pendingPause) {
@@ -614,6 +662,7 @@
       ts.mode = "behind";
       ts.snapPos = null; ts.snapUntil = 0;
       ts.pausedPos = null;
+      if (mode === "info" && infoUi.kind === "live") { closeInfo(); }
       hideTsOsd(); stopTsTick();
       log("ts: resume r=" + rr + " pos=" + pausedPos);
       return;
@@ -628,8 +677,8 @@
     ts.snapUntil = Date.now() + 2000;
     log("ts: pause r=" + r + " pos=" + q0.pos + " rec=" + q0.rec + " play=" + q0r.play +
         " tot=" + q0r.tot + " st=" + q0r.st);
-    showTsOsd();
-    startTsTick();
+    stopTsTick(); hideTsOsd();
+    livePauseInfoRefresh();
     /* Guard: if pause did not take (status is not 2), try once more. */
     setTimeout(function () {
       if (ts.mode !== "paused" || !ts.active) { return; }
@@ -652,8 +701,7 @@
     if (target < 0) { target = 0; }
     if (q.rec > 0 && target > q.rec - 1) { target = q.rec > 1 ? q.rec - 1 : q.rec; }
     ts.seekTarget = target;
-    showTsOsd();
-    startTsTick();
+    livePauseInfoRefresh();
     if (ts.seekTimer) { clearTimeout(ts.seekTimer); }
     ts.seekTimer = setTimeout(tsSeekCommit, 1500);
     log("ts: seek pending " + Math.round(target) + " (delta " + delta + ", mode " + ts.mode + ")");
@@ -681,25 +729,21 @@
       setTimeout(function () {
         if (ts.mode === "paused" && ts.active) {
           call("Ag_timeShift_pause", []);
-          showTsOsd();
+          livePauseInfoRefresh();
         }
       }, 400);
-      showTsOsd();
+      livePauseInfoRefresh();
     } else {
       ts.mode = "behind";
-      showTsOsd();
-      var g = ts.gen;
-      setTimeout(function () {
-        if (ts.gen === g && ts.mode !== "paused" && ts.seekTarget === null) {
-          hideTsOsd(); stopTsTick();
-        }
-      }, 1500);
+      livePauseInfoRefresh();
+      stopTsTick();
     }
     log("ts: seek " + Math.round(target) + " r=" + r + (wasPaused ? " re-pause" : ""));
   }
 
   function tsSync() {
     if (!ts.active) { return; }
+    if (mode === "info" && infoUi.kind === "live") { closeInfo(); }
     var r = call("Ag_timeShift_sync", []);
     ts.mode = "live";
     ts.seekTarget = null;
@@ -757,10 +801,18 @@
     nameEl.textContent = it.name || "";
     var has = it.title && it.stop > 0;
     progEl.textContent = has ? it.title : "No programme guide information";
+    nextEl.innerHTML = "";
     if (it.next) {
-      nextEl.textContent = "Next at " + (it.next_start ? localClock(it.next_start) : "--:--") + ": " + it.next;
-    } else {
-      nextEl.textContent = "";
+      var when = "Next at " + (it.next_start ? localClock(it.next_start) : "--:--") + ":";
+      // Put the programme name on its own line when the current title is
+      // short enough to leave room; otherwise keep it inline and ellipsized.
+      var progOne = progEl.offsetHeight > 0 && progEl.offsetHeight <= (prefix === "cp-cur" ? 58 : 50);
+      if (progOne) {
+        nextEl.appendChild(el("span", "cp-next-when", when));
+        nextEl.appendChild(el("span", "cp-next-title", it.next));
+      } else {
+        nextEl.textContent = when + " " + it.next;
+      }
     }
     var pct = 0;
     if (has && it.stop > it.start) {
@@ -824,10 +876,10 @@
       cp.idx = found;
       mode = "chpick";
       if (ts.mode === "paused") { hideTsOsd(); }
-      renderChPick();
       chpickEl().className = "";
       var clk = document.getElementById("cp-clock");
       if (clk) { clk.className = ""; }
+      renderChPick();
       if (cp.timer) { clearInterval(cp.timer); }
       cp.timer = setInterval(cpTick, 10000);
       log("chpick: shown idx=" + cp.idx + " lcn=" + cpDisplayLcn(cp.items[cp.idx]) + " n=" + cp.items.length);
@@ -869,7 +921,7 @@
     var clk = document.getElementById("cp-clock");
     if (clk) { clk.className = "hidden"; }
     mode = "live";
-    if (!silent && ts.mode === "paused") { showTsOsd(); }
+    if (!silent && ts.mode === "paused") { livePauseInfoRefresh(); }
     log("chpick: close");
   }
 
@@ -1078,11 +1130,9 @@
           pb.mode = "playing";
           startPbTick();
           log("play: ready total=" + tot + " cur=" + cur + (resumeSec > 0 ? " resume=" + resumeSec : ""));
-          showPbOsd("Playing: ");
-          var g2 = pb.gen;
-          setTimeout(function () {
-            if (pb.gen === g2 && mode === "play" && pb.active && pb.mode === "playing" && pb.seekTarget === null) { hideTsOsd(); }
-          }, 2500);
+          /* First "Play" from the recordings list opens the playback Info
+             window (playback location bar) like pause/seek do (0.9.78). */
+          openPlayInfo();
           return;
         }
         setTimeout(waitTot, 300);
@@ -1090,16 +1140,23 @@
     }, 2000);
   }
 
-  function pbShowPauseInfo() {
+  /* Refresh the playback Info window in place when it is open, otherwise
+     open it. Used by pause, seek preview and seek commit. */
+  function pbShowInfo() {
     if (!pb.active || !pb.id) { return; }
     hideTsOsd();
     if (mode === "pinfo" && infoUi.open && infoUi.kind === "play") {
-      renderPlayInfo();
+      if (!infoUi.view && $("ip-pb-fill")) { updatePlayInfo(); }
+      else { renderPlayInfo(); }
       infoArmTimer();
       infoStartTick();
       return;
     }
     if (mode === "play") { openPlayInfo(); }
+  }
+
+  function pbShowPauseInfo() {
+    pbShowInfo();
   }
 
   function pbTogglePause() {
@@ -1114,11 +1171,8 @@
       var rr = call("Ag_localPlayer_File_Resume", []);
       pb.mode = "playing"; pb.pausedAt = 0;
       pb.snapPos = tgt; pb.snapUntil = Date.now() + 1500;
-      if (mode === "pinfo") {
-        if (wasPaused) { closeInfo(); } else { renderPlayInfo(); infoArmTimer(); }
-      } else {
-        hideTsOsd();
-      }
+      if (mode === "pinfo" && wasPaused) { closeInfo(); }
+      else { pbShowInfo(); }
       log("play: seek " + Math.round(tgt) + " + resume seek=" + sr + " resume=" + rr + (wasPaused ? " (from paused)" : ""));
       return;
     }
@@ -1147,9 +1201,7 @@
     if (target < 0) { target = 0; }
     if (target > pb.total - 1) { target = pb.total > 1 ? pb.total - 1 : 0; }
     pb.seekTarget = target;
-    if (mode === "pinfo") { renderPlayInfo(); }
-    else if (pb.mode === "paused") { pbShowPauseInfo(); }
-    else { showPbOsd(); }
+    pbShowInfo();
     if (pb.seekTimer) { clearTimeout(pb.seekTimer); }
     pb.seekTimer = setTimeout(pbSeekCommit, 1500);
     log("play: seek pending " + Math.round(target) + " (delta " + delta + ", mode " + pb.mode + ")");
@@ -1171,18 +1223,12 @@
       setTimeout(function () {
         if ((mode === "play" || mode === "pinfo") && pb.active && pb.mode === "paused") {
           call("Ag_localPlayer_File_Pause", []);
-          if (mode === "pinfo") { renderPlayInfo(); }
+          pbShowInfo();
         }
       }, 400);
-      if (mode === "pinfo") { renderPlayInfo(); } else { hideTsOsd(); }
+      pbShowInfo();
     } else {
-      if (mode === "pinfo") { renderPlayInfo(); } else { showPbOsd(); }
-      var g = pb.gen;
-      setTimeout(function () {
-        if (pb.gen === g && mode === "play" && pb.active && pb.mode !== "paused" && pb.seekTarget === null) {
-          hideTsOsd();
-        }
-      }, 1500);
+      pbShowInfo();
     }
     log("play: seek " + Math.round(target) + " r=" + r + (wasPaused ? " re-pause" : ""));
   }
@@ -1190,11 +1236,18 @@
   function finishPlayback(why, dest) {
     if (pb.restoring) { return; }
     var menuDest = (dest === "menu" || dest === true);
+    var goDest = function () {
+      if (dest === "menu" || dest === true) { openMenu(); }
+      else if (dest === "guide") { openGuide(); }
+      else if (dest === "sched") { openRecs(); openScheduler(); }
+      else if (dest === "iptv") { openIPTV(); }
+      else { openRecs(); }
+    };
     if (infoUi.open && infoUi.kind === "play" && (mode === "pinfo" || mode === "play")) {
       closeInfo();
     }
     if (!pb.active && !pb.starting) {
-      if (menuDest) { openMenu(); } else { openRecs(); }
+      goDest();
       return;
     }
     if (pb.id && pb.total > 0) { pbReport(why === "ended"); }
@@ -1228,12 +1281,13 @@
           pb.seekTimer = null; pb.seekTarget = null;
           mode = "live";
           log("play: live restored");
-          if (menuDest) {
-            openMenu();
+          if (menuDest || dest === "guide" || dest === "sched" || dest === "iptv") {
+            goDest();
+            if (!pb.active && (mode === "live" || mode === "menu")) { /* destinations handle timeshift */ }
           } else {
             openRecs();
             log("play: return recordings");
-            if (ts.mode === "paused") { showTsOsd(); }
+            if (ts.mode === "paused") { livePauseInfoRefresh(); }
             setTimeout(function () {
               if ((mode === "live" || mode === "recs") && !ts.active) { tsStart("playback"); }
             }, 3000);
@@ -2067,7 +2121,7 @@
     mode = "live";
     if (!silent) {
       if (weakRestore()) { log("recs: close"); return; }
-      if (ts.mode === "paused") { showTsOsd(); }
+      if (ts.mode === "paused") { livePauseInfoRefresh(); }
     } else {
       weakHide();
     }
@@ -3509,7 +3563,7 @@
     mode = "live";
     if (!silent) {
       if (weakRestore()) { log("guide: close"); return; }
-      if (ts.mode === "paused") { showTsOsd(); }
+      if (ts.mode === "paused") { livePauseInfoRefresh(); }
     } else {
       weakHide();
     }
@@ -6141,7 +6195,7 @@
     mode = "live";
     log("iptv: close");
     if (weakRestore()) { return; }
-    if (ts.mode === "paused") { showTsOsd(); }
+    if (ts.mode === "paused") { livePauseInfoRefresh(); }
   }
 
   function iptvMove(d) {
@@ -6374,7 +6428,26 @@
   function iptvPauseAvailable(ch) {
     if (!ch) { return false; }
     if (iptvUi.directFallback) { return false; }
+    if (iptvUi.tsDenied === ch.id) { return false; }
     return !!(iptvUi.hls || ch.hls || ch.hls_probe);
+  }
+
+  function iptvMarkTsUnavailable(id) {
+    if (!id) { return; }
+    if (iptvUi.tsDenied === id) { return; }
+    iptvUi.tsDenied = id;
+    log("iptv: timeshift not available for " + id + "; pause/seek disabled");
+    var wasPaused = iptvUi.paused && iptvUi.ch && iptvUi.ch.id === id;
+    if (wasPaused) {
+      iptvUi.paused = false;
+      iptvUi.tsStatus = null;
+      iptvPauseBadge(false);
+      var v = $("iptvvideo");
+      if (v) { try { v.play(); } catch (e) { } }
+      if (mode === "iptvinfo") { closeInfo(); }
+      toast("Pause not available for this stream");
+    }
+    iptvStopStatusPoll();
   }
 
   function iptvTsControl(id, action, paused) {
@@ -6387,11 +6460,11 @@
       x.onreadystatechange = function () {
         if (x.readyState !== 4) { return; }
         if (x.status === 200) { return; }
-        if (x.status === 404 && action === "pause" && tries > 0 && iptvUi.ch && iptvUi.ch.id === id) {
-          setTimeout(function () { send(tries - 1); }, 250);
+        if (x.status === 404 && iptvUi.ch && iptvUi.ch.id === id) {
+          if (action !== "stop") { iptvMarkTsUnavailable(id); }
           return;
         }
-        if (action !== "stop" || x.status !== 404) {
+        if (action !== "stop") {
           log("iptv: timeshift " + action + " failed status=" + x.status);
         }
       };
@@ -6414,12 +6487,13 @@
   function iptvAutoResumed(ch) {
     if (!iptvUi.paused || iptvUi.ch !== ch) { return; }
     iptvUi.paused = false;
+    iptvUi.seekPending = null;
     iptvPauseBadge(false);
     if (mode === "iptvinfo") { closeInfo(); }
-    var v = $("iptvvideo");
-    if (v) { try { v.play(); } catch (e) { } }
+    iptvUi.lastCt = -1; iptvUi.lastCtAt = 0;
     toast("Resuming Play: pause buffer full");
     log("iptv: auto-resume buffer full id=" + ch.id);
+    iptvReloadHls(ch);
   }
 
   function iptvStatusMsg(st) {
@@ -6437,6 +6511,117 @@
     }
     if (http) { return "Stream problem (HTTP " + http + ")" + tail; }
     return "Stream connection problem" + tail;
+  }
+
+  /* Detect a stalled <video> while the upstream is healthy and reload hls.js.
+     A long 429 backoff (e.g. Retry-After: 60) can leave hls.js with a playhead
+     outside its buffered range after the playlist jumps forward; without this
+     the picture stays frozen even though the poller has recovered. */
+  function iptvNotePlayback(ch, st) {
+    var v = $("iptvvideo");
+    if (!v || !iptvUi.playing || iptvUi.paused) {
+      iptvUi.lastCt = -1; iptvUi.lastCtAt = 0;
+      return;
+    }
+    var now = Date.now();
+    var ct = +v.currentTime || 0;
+    if (iptvUi.lastCt < 0 || Math.abs(ct - iptvUi.lastCt) >= 0.05) {
+      iptvUi.lastCt = ct;
+      iptvUi.lastCtAt = now;
+    }
+    if (iptvUi.recoverTimer) { return; }
+    var upOk = !st.upstream || st.upstream === "ok";
+    if (!upOk || st.stalled || st.rebuilding) { return; }
+    var oor = false;
+    try {
+      if (v.readyState >= 2 && v.buffered && v.buffered.length) {
+        var bs = v.buffered.start(0), be = v.buffered.end(v.buffered.length - 1);
+        if (ct < bs - 1 || ct > be + 1) { oor = true; }
+      }
+    } catch (e) { }
+    var stuck = iptvUi.lastCtAt && (now - iptvUi.lastCtAt) >= 12000;
+    if (!oor && !stuck) { return; }
+    log("iptv: playback stalled ct=" + ct.toFixed(1) + " oor=" + (oor ? 1 : 0) +
+      " stuck=" + Math.round((now - (iptvUi.lastCtAt || now)) / 1000) + "s; reloading");
+    iptvUi.recoverTimer = setTimeout(function () {
+      iptvUi.recoverTimer = null;
+      if (iptvUi.ch !== ch) { return; }
+      iptvUi.lastCt = -1;
+      iptvUi.lastCtAt = 0;
+      iptvReloadHls(ch);
+    }, 1500);
+  }
+
+  /* While paused, LEFT/RIGHT only preview a position; the actual hls.js
+     rebuild happens once on resume so rapid presses do not churn players and
+     a fresh player starts playing (not preloading while paused, which could
+     land on a stalled fragment). */
+  function iptvPausedPos(v) {
+    if (iptvUi.paused && typeof iptvUi.seekPending === "number") { return iptvUi.seekPending; }
+    return v ? v.currentTime : 0;
+  }
+
+  /* Seconds between the newest ring segment and the current playhead. */
+  function iptvPlayheadOffset() {
+    var h = iptvUi.hls, v = $("iptvvideo");
+    if (!h || !v) { return 0; }
+    var lv = h.levelLastLoaded;
+    var l = (lv !== null && lv !== undefined && h.levels[lv]) ? h.levels[lv] : h.levels[h.currentLevel];
+    var d = l && l.details;
+    if (d && typeof d.edge === "number") {
+      var off = d.edge - iptvPausedPos(v);
+      if (off > 0) { return off; }
+      return 0;
+    }
+    return 0;
+  }
+
+  /* Keep a small safety gap (about two segments) between the paused playhead
+     and the oldest retained segment so auto-resume happens before the segment
+     it is parked on is evicted from the ring. */
+  function iptvPauseSafety() {
+    var h = iptvUi.hls, d = null;
+    if (h) {
+      var lv = h.levelLastLoaded;
+      var l = (lv !== null && lv !== undefined && h.levels[lv]) ? h.levels[lv] : h.levels[h.currentLevel];
+      d = l && l.details;
+    }
+    var td = d && typeof d.targetduration === "number" ? d.targetduration : 6;
+    var s = td * 2;
+    return s < 12 ? 12 : s;
+  }
+
+  function iptvRingFill() {
+    var st = iptvUi.tsStatus;
+    var ring = st && typeof st.buffer_sec === "number" ? st.buffer_sec : 0;
+    var max = st && typeof st.ring_max_sec === "number" ? st.ring_max_sec : 600;
+    if (!(ring > 0)) { ring = 0; }
+    if (ring > max) { ring = max; }
+    return { sec: ring, max: max };
+  }
+
+  function iptvUpdatePauseBar() {
+    var ringEl = $("ip-ring-pos"), ringFillEl = $("ip-ring-fill"), markEl = $("ip-ring-mark");
+    var ring = iptvRingFill();
+    if (ringEl) { ringEl.textContent = iptvTimeFmt(ring.sec) + " / " + iptvTimeFmt(ring.max); }
+    if (ringFillEl) { ringFillEl.style.width = (ring.sec / ring.max * 100).toFixed(1) + "%"; }
+    if (markEl) {
+      var h = iptvUi.hls, v = $("iptvvideo"), d = null;
+      if (h) {
+        var lv = h.levelLastLoaded;
+        var l = (lv !== null && lv !== undefined && h.levels[lv]) ? h.levels[lv] : h.levels[h.currentLevel];
+        d = l && l.details;
+      }
+      if (v && d && d.fragments && d.fragments.length) {
+        var pos = (iptvPausedPos(v) - d.fragments[0].start) / ring.max;
+        if (pos < 0) { pos = 0; }
+        if (pos > 1) { pos = 1; }
+        markEl.style.left = (pos * 100).toFixed(1) + "%";
+        markEl.style.display = "block";
+      } else {
+        markEl.style.display = "none";
+      }
+    }
   }
 
   /* Poll the timeshift session status while an HLS stream is active: drives
@@ -6457,7 +6642,10 @@
         var st = null;
         if (x.status === 200) { try { st = JSON.parse(x.responseText); } catch (e) { } }
         if (st && st.ok) {
-          if (st.auto_resumed && !st.paused && iptvUi.paused) {
+          iptvUi.tsDenied = "";
+          iptvUi.tsStatus = st;
+          var ringNow = iptvRingFill();
+          if (iptvUi.paused && ringNow.max > 0 && iptvPlayheadOffset() >= ringNow.max - iptvPauseSafety()) {
             iptvAutoResumed(ch);
           }
           var msg = iptvStatusMsg(st);
@@ -6473,64 +6661,188 @@
             log("iptv: stream status normal");
             iptvUi.statusAlert = "";
           }
+          iptvNotePlayback(ch, st);
+          if (iptvUi.paused) { iptvUpdatePauseBar(); }
+        } else if (x.status === 404) {
+          iptvMarkTsUnavailable(ch.id);
+          return;
         }
-        iptvUi.statusPoll = setTimeout(tick, iptvUi.paused ? 1500 : 2000);
+        iptvUi.statusPoll = setTimeout(tick, iptvUi.paused ? 1200 : 2000);
       };
       x.onerror = function () {
         if (iptvUi.ch === ch) { iptvUi.statusPoll = setTimeout(tick, 2000); }
       };
       x.send();
     }
-    iptvUi.statusPoll = setTimeout(tick, 2000);
+    iptvUi.statusPoll = setTimeout(tick, iptvUi.paused ? 400 : 2000);
   }
 
-  function iptvReloadHls(ch) {
+  function iptvReloadHls(ch, startPos) {
     if (!ch) { return; }
     if (iptvUi.retryTimer) { clearTimeout(iptvUi.retryTimer); iptvUi.retryTimer = null; }
+    if (iptvUi.recoverTimer) { clearTimeout(iptvUi.recoverTimer); iptvUi.recoverTimer = null; }
     if (iptvUi.hls) { try { iptvUi.hls.destroy(); } catch (e) { } iptvUi.hls = null; }
     var v = $("iptvvideo");
     if (v) { v.onerror = null; }
     iptvResetResTimer();
     iptvUi.retries = 0;
-    iptvStartHls(ch, iptvUi.gen);
+    iptvUi.lastCt = -1; iptvUi.lastCtAt = 0;
+    iptvStartHls(ch, iptvUi.gen, startPos);
   }
 
-  function iptvSeekPause(delta) {
-    var ch = iptvUi.ch;
-    if (!ch || !iptvUi.paused || !iptvPauseAvailable(ch)) { return; }
-    var x = new XMLHttpRequest();
-    x.open("POST", "/api/iptv/ts/seek", true);
-    x.setRequestHeader("Content-Type", "application/json");
-    x.timeout = 4000;
-    x.onreadystatechange = function () {
-      if (x.readyState !== 4) { return; }
-      if (x.status !== 200) { log("iptv: seek failed status=" + x.status); return; }
-      if (iptvUi.ch !== ch || !iptvUi.paused) { return; }
-      log("iptv: seek " + delta + "s id=" + ch.id);
+  /* Align a seek target to the start of the hls.js fragment containing it.
+     A fresh hls.js started at an arbitrary point inside a fragment on these
+     variable-duration NickToons TS segments sometimes parks on a keyframe and
+     emits bufferStalledError/bufferNudgeOnStall (0.9.76); starting exactly on
+     a fragment boundary is reliable. */
+  function iptvSnapFragmentStart(ch, target) {
+    var h = iptvUi.hls;
+    if (!h) { return target; }
+    var lv = h.levelLastLoaded;
+    var l = (lv !== null && lv !== undefined && h.levels[lv]) ? h.levels[lv] : h.levels[h.currentLevel];
+    var d = l && l.details;
+    if (!d || !d.fragments || !d.fragments.length) { return target; }
+    var fr = d.fragments;
+    if (target <= fr[0].start) { return fr[0].start; }
+    for (var i = 0; i < fr.length; i++) {
+      var f = fr[i];
+      if (target < f.start + f.duration - 0.001) { return f.start; }
+    }
+    var lf = fr[fr.length - 1];
+    return lf.start;
+  }
+
+  /* Convert an absolute timeline position in the current hls instance into a
+     startPosition for a fresh hls instance (whose first listed segment starts
+     at 0 regardless of MEDIA-SEQUENCE). Returns -1 if details are unavailable. */
+  function iptvSeekRel(ch, target) {
+    var h = iptvUi.hls;
+    if (!h) { return -1; }
+    var lv = h.levelLastLoaded;
+    var l = (lv !== null && lv !== undefined && h.levels[lv]) ? h.levels[lv] : h.levels[h.currentLevel];
+    var d = l && l.details;
+    if (!d || !d.fragments || !d.fragments.length) { return -1; }
+    target = iptvSnapFragmentStart(ch, target);
+    var base = d.fragments[0].start;
+    var st = iptvUi.tsStatus;
+    if (st && typeof st.first_seq === "number") {
+      for (var i = 0; i < d.fragments.length; i++) {
+        if (d.fragments[i].sn === st.first_seq) { base = d.fragments[i].start; break; }
+      }
+    }
+    var rel = target - base;
+    if (!(rel > 0)) { rel = 0; }
+    return rel;
+  }
+
+  function iptvSeekBy(delta) {
+    var ch = iptvUi.ch, v = $("iptvvideo"), h = iptvUi.hls;
+    if (!ch || !v) { return; }
+    if (!iptvPauseAvailable(ch) || !h) {
+      toast("Seek not available for this stream");
+      log("iptv: seek unavailable id=" + ch.id);
+      return;
+    }
+    var lv = h.levelLastLoaded;
+    var l = (lv !== null && lv !== undefined && h.levels[lv]) ? h.levels[lv] : h.levels[h.currentLevel];
+    var d = l && l.details;
+    if (!d || !d.fragments || !d.fragments.length) {
+      log("iptv: seek no playlist details");
+      return;
+    }
+    var first = d.fragments[0].start;
+    var lastFrag = d.fragments[d.fragments.length - 1];
+    var edge = typeof d.edge === "number" ? d.edge : (lastFrag.start + lastFrag.duration);
+    var maxPos = (typeof h.liveSyncPosition === "number" && h.liveSyncPosition > first) ? h.liveSyncPosition : edge - 0.25;
+    var cur = iptvPausedPos(v);
+    var target = cur + delta;
+    if (target < first + 0.05) { target = first + 0.05; }
+    if (target > maxPos) { target = maxPos; }
+    target = iptvSnapFragmentStart(ch, target);
+    if (Math.abs(target - cur) < 0.05) { return; }
+    if (iptvUi.paused) {
+      iptvUi.seekPending = target;
+      log("iptv: seek preview " + (delta > 0 ? "+" : "") + delta + "s target=" + target.toFixed(1) + " (applied on resume)");
+      iptvUpdatePauseBar();
+      return;
+    }
+    /* Native seeking inside the existing buffer stalls on variable-duration
+       TS playlists (hls.js 1.2 sits on a frame with bufferStalledError /
+       bufferNudgeOnStall), so playing seeks rebuild hls.js at the target. */
+    var rel = iptvSeekRel(ch, target);
+    if (rel < 0) { log("iptv: seek no playlist details"); return; }
+    log("iptv: seek " + (delta > 0 ? "+" : "") + delta + "s target=" + target.toFixed(1) +
+      " rel=" + rel.toFixed(1) + " paused=false (reload)");
+    iptvUpdatePauseBar();
+    iptvReloadHls(ch, rel);
+  }
+
+  /* Resume after pause. A long pause can leave the paused MSE position
+     outside hls.js's current live window; v.play() then rejects (or hls
+     seeks and the play promise is aborted) and the video stays frozen even
+     though the session is resumed. Fall back to reloading hls.js at the
+     published edge if playback does not actually start. */
+  function iptvResumeVideo(ch, gen) {
+    var v = $("iptvvideo");
+    if (!v) { return; }
+    var tried = false;
+    function reload(reason) {
+      if (tried || iptvUi.ch !== ch || iptvUi.paused || gen !== iptvUi.gen) { return; }
+      var vv = $("iptvvideo");
+      if (vv && !vv.paused && vv.readyState >= 2) { return; }
+      tried = true;
+      log("iptv: resume " + reason + "; reloading hls");
       iptvReloadHls(ch);
-      if (mode === "iptvinfo") { renderIptvInfo(); }
-    };
-    x.onerror = function () { };
-    x.send(JSON.stringify({ id: ch.id, delta_sec: delta }));
+    }
+    try {
+      var pr = v.play();
+      if (pr && pr.then) {
+        pr.then(function () { }, function (e) {
+          reload("play rejected " + ((e && e.name) || e));
+        });
+      }
+    } catch (e) {
+      reload("play threw " + ((e && e.name) || e));
+    }
+    setTimeout(function () {
+      var vv = $("iptvvideo");
+      if (iptvUi.ch === ch && !iptvUi.paused && gen === iptvUi.gen && vv && vv.paused) {
+        reload("video still paused");
+      }
+    }, 700);
   }
 
   function iptvTogglePause() {
     var ch = iptvUi.ch, v = $("iptvvideo");
     if (!ch || !v) { return; }
-    if (!iptvPauseAvailable(ch)) { iptvShowNow(ch, true); return; }
+    if (!iptvPauseAvailable(ch)) {
+      toast("Pause not available for this stream");
+      log("iptv: pause unavailable id=" + ch.id);
+      return;
+    }
     if (iptvUi.paused) {
+      var pending = iptvUi.seekPending;
       iptvUi.paused = false;
+      iptvUi.seekPending = null;
       iptvPauseBadge(false);
-      iptvStartStatusPoll();
-      iptvTsControl(ch.id, "pause", false);
-      try { v.play(); } catch (e) { }
+      iptvUi.lastCt = -1; iptvUi.lastCtAt = 0;
+      if (!iptvUi.statusPoll) { iptvStartStatusPoll(); }
+      if (typeof pending === "number") {
+        var prel = iptvSeekRel(ch, pending);
+        log("iptv: resume with seek target=" + pending.toFixed(1) + " rel=" + prel.toFixed(1));
+        if (prel >= 0) { iptvReloadHls(ch, prel); }
+        else { iptvResumeVideo(ch, iptvUi.gen); }
+      } else {
+        iptvResumeVideo(ch, iptvUi.gen);
+      }
       log("iptv: resume id=" + ch.id);
     } else {
       iptvUi.paused = true;
-      iptvTsControl(ch.id, "pause", true);
+      iptvUi.seekPending = null;
       try { v.pause(); } catch (e) { }
       iptvPauseBadge(true);
-      iptvStartStatusPoll();
+      iptvUi.lastCt = -1; iptvUi.lastCtAt = 0;
+      if (!iptvUi.statusPoll) { iptvStartStatusPoll(); }
       log("iptv: pause id=" + ch.id);
       if (mode === "iptvplay") { openIptvInfo(); }
     }
@@ -6556,6 +6868,120 @@
     iptvUi.resArmed = false;
     iptvUi.resDone = false;
     iptvUi.resLast = "";
+  }
+
+  var iptvCp = { items: [], idx: 0, timer: null };
+
+  function iptvCpFill(prefix, ch) {
+    var lcnEl = $(prefix + "-lcn"), nameEl = $(prefix + "-name"), progEl = $(prefix + "-prog"),
+        nextEl = $(prefix + "-next"), fillEl = $(prefix + "-fill"), metaEl = $(prefix + "-meta");
+    if (!lcnEl) { return; }
+    lcnEl.textContent = "";
+    nameEl.textContent = ch ? (ch.name || "") : "";
+    progEl.textContent = "";
+    nextEl.textContent = "";
+    fillEl.style.width = "0%";
+    if (metaEl) {
+      metaEl.textContent = "";
+      if (ch) {
+        if (iptvFav(ch)) { metaEl.appendChild(el("span", "cp-heart", "\u2665")); }
+        if (ch.quality) { metaEl.appendChild(el("span", "cp-qual", ch.quality)); }
+      }
+    }
+  }
+
+  function iptvCpItem(off) {
+    var n = iptvCp.items.length;
+    if (!n) { return null; }
+    return iptvCp.items[(iptvCp.idx + off + n) % n];
+  }
+
+  function iptvCpRender() {
+    if (mode !== "iptvchpick") { return; }
+    iptvCpFill("cp-prev", iptvCpItem(-1));
+    iptvCpFill("cp-cur", iptvCpItem(0));
+    iptvCpFill("cp-next", iptvCpItem(1));
+    var clk = document.getElementById("cp-clock");
+    if (clk) { clk.textContent = localClock(Date.now() / 1000); }
+  }
+
+  function iptvCpOpen() {
+    if (!iptvUi.ch || mode !== "iptvplay") { return; }
+    /* All non-hidden channels for the playlist chooser, using the current
+       sort order (Default = favourites first then alpha). Hidden channels are
+       always excluded regardless of the active grid filter. */
+    var chans = [];
+    for (var ci = 0; ci < iptvUi.channels.length; ci++) {
+      var cch = iptvUi.channels[ci];
+      if (!iptvHidden(cch)) { chans.push(cch); }
+    }
+    if (iptvUi.sort === "alpha") {
+      chans.sort(function (a, b) {
+        var na = iptvNameKey(a), nb = iptvNameKey(b);
+        return na < nb ? -1 : (na > nb ? 1 : 0);
+      });
+    } else {
+      chans.sort(function (a, b) {
+        var fa = iptvFav(a) ? 0 : 1, fb = iptvFav(b) ? 0 : 1;
+        if (fa !== fb) { return fa - fb; }
+        var na = iptvNameKey(a), nb = iptvNameKey(b);
+        return na < nb ? -1 : (na > nb ? 1 : 0);
+      });
+    }
+    if (!chans.length) { return; }
+    var cur = -1;
+    for (var i = 0; i < chans.length; i++) {
+      if (chans[i].id === iptvUi.ch.id) { cur = i; break; }
+    }
+    if (cur < 0) { cur = 0; }
+    iptvCp.items = chans;
+    iptvCp.idx = cur;
+    microClose();
+    if ($("iptv-now")) { $("iptv-now").className = "hidden"; }
+    mode = "iptvchpick";
+    var elp = chpickEl();
+    elp.className = "iptv-pick";
+    var clk = document.getElementById("cp-clock");
+    if (clk) { clk.className = ""; }
+    iptvCpRender();
+    if (iptvCp.timer) { clearInterval(iptvCp.timer); }
+    iptvCp.timer = setInterval(iptvCpRender, 10000);
+    log("iptv picker: open idx=" + cur + " name=" + JSON.stringify(chans[cur].name || "") + " n=" + chans.length);
+  }
+
+  function iptvCpMove(d) {
+    if (!iptvCp.items.length) { return; }
+    iptvCp.idx = (iptvCp.idx + d + iptvCp.items.length) % iptvCp.items.length;
+    iptvCpRender();
+    log("iptv picker: sel idx=" + iptvCp.idx + " name=" + JSON.stringify((iptvCp.items[iptvCp.idx] || {}).name || ""));
+  }
+
+  function iptvCpClose() {
+    if (iptvCp.timer) { clearInterval(iptvCp.timer); iptvCp.timer = null; }
+    var elp = chpickEl();
+    if (elp) { elp.className = "hidden"; }
+    var clk = document.getElementById("cp-clock");
+    if (clk) { clk.className = "hidden"; }
+    if (mode === "iptvchpick") { mode = "iptvplay"; }
+    log("iptv picker: close");
+  }
+
+  function iptvCpSelect() {
+    var ch = iptvCp.items[iptvCp.idx], target = iptvCp.idx;
+    var same = !!(ch && iptvUi.ch && ch.id === iptvUi.ch.id);
+    iptvCpClose();
+    if (!ch || same) { return; }
+    iptvUi.sel = target;
+    iptvStart(ch);
+  }
+
+  function iptvMicroActivate() {
+    var sel = microUi.sel;
+    var labels = ["guide", "recs", "sched", "page", "menu"];
+    var dest = labels[sel] || "menu";
+    microClose();
+    log("iptv micro: activate " + (MICRO_ITEMS[sel] ? MICRO_ITEMS[sel].label : dest));
+    iptvStop(true, dest);
   }
 
   function iptvReportResolution(ch, gen) {
@@ -6671,12 +7097,15 @@
       v.muted = false;
       setTimeout(function () {
         if (gen !== iptvUi.gen) { return; }
-        if (v.paused) { v.muted = true; try { v.play(); } catch (e) { } }
+        /* Only retry autoplay if the user has not paused. A seek rebuilds
+           hls.js (and starts this timer again), so pausing shortly after a
+           rewind used to be undone by this retry playing again (0.9.72). */
+        if (v.paused && !iptvUi.paused) { v.muted = true; try { v.play(); } catch (e) { } }
       }, 600);
     }, 2000);
   }
 
-  function iptvStartHls(ch, gen) {
+  function iptvStartHls(ch, gen, startPos) {
     var v = $("iptvvideo");
     if (!v || gen !== iptvUi.gen) { return; }
     /* A failed stream often surfaces only as a video MediaError (code 4 =
@@ -6727,9 +7156,11 @@
       return;
     }
     if (!Hls.isSupported()) { iptvFail("HLS not supported"); return; }
-    var hls = new Hls({ debug: false, enableWorker: false, subtitleDisplay: false, renderTextTracksNatively: false,
+    var hcfg = { debug: false, enableWorker: false, subtitleDisplay: false, renderTextTracksNatively: false,
       manifestLoadingMaxRetry: 2, manifestLoadingRetryDelay: 1000,
-      manifestLoadingMaxRetryTimeout: 16000 });
+      manifestLoadingMaxRetryTimeout: 16000 };
+    if (typeof startPos === "number" && startPos >= 0) { hcfg.startPosition = startPos; }
+    var hls = new Hls(hcfg);
     iptvUi.hls = hls;
     hls.on(Hls.Events.ERROR, function (ev, data) {
       if (gen !== iptvUi.gen || !data) { return; }
@@ -6761,6 +7192,7 @@
       if (gen !== iptvUi.gen) { return; }
       if (iptvUi.retryTimer) { clearTimeout(iptvUi.retryTimer); iptvUi.retryTimer = null; }
       if (iptvUi.retries) { iptvUi.retries = 0; }
+      if (iptvUi.paused) { iptvUpdatePauseBar(); }
     });
     hls.on(Hls.Events.MANIFEST_PARSED, function () {
       if (gen !== iptvUi.gen) { return; }
@@ -6786,10 +7218,13 @@
 
   function iptvStart(ch) {
     if (!ch) { return; }
+    if (mode === "iptvchpick") { iptvCpClose(); }
+    microClose();
     if (infoUi.open && infoUi.kind === "iptv") { closeInfo(); }
     if (iptvUi.pop) { iptvUi.pop = null; if ($("gpop")) { $("gpop").className = "hidden"; } }
     if (iptvUi.nowTimer) { clearTimeout(iptvUi.nowTimer); iptvUi.nowTimer = null; }
     if (iptvUi.retryTimer) { clearTimeout(iptvUi.retryTimer); iptvUi.retryTimer = null; }
+    if (iptvUi.recoverTimer) { clearTimeout(iptvUi.recoverTimer); iptvUi.recoverTimer = null; }
     iptvStopStatusPoll();
     if (iptvUi.ch && iptvUi.ch.id !== ch.id) { iptvTsControl(iptvUi.ch.id, "stop", false); }
     if (iptvUi.hls) { try { iptvUi.hls.destroy(); } catch (e) { } iptvUi.hls = null; }
@@ -6799,6 +7234,10 @@
     iptvUi.gen++;
     var gen = iptvUi.gen;
     iptvUi.ch = ch; iptvUi.playing = false; iptvUi.retries = 0; iptvUi.directFallback = false; iptvUi.paused = false;
+    iptvUi.seekPending = null;
+    iptvUi.tsStatus = null;
+    iptvUi.tsDenied = "";
+    iptvUi.lastCt = -1; iptvUi.lastCtAt = 0;
     iptvPauseBadge(false);
     iptvResetResTimer();
     var vl = guideViewingChannel() || ((daemon && daemon.viewing_lcn) ? daemon.viewing_lcn.lcn : 0) || lastLcn || 0;
@@ -6816,6 +7255,7 @@
       v.muted = true;
       v.volume = 0.35;
       wrap.className = "";
+      iptvVideoBodyClass(true);
       mode = "iptvplay";
       iptvShowNow(ch, false);
       iptvStartHls(ch, gen);
@@ -6846,11 +7286,15 @@
   }
 
   function iptvStop(restore, menuDest) {
+    if (mode === "iptvchpick") { iptvCpClose(); }
+    microClose();
     if (infoUi.open && infoUi.kind === "iptv") { closeInfo(); }
+    iptvUi.seekPending = null;
     var gen = ++iptvUi.gen;
     iptvResetResTimer();
     if (iptvUi.nowTimer) { clearTimeout(iptvUi.nowTimer); iptvUi.nowTimer = null; }
     if (iptvUi.retryTimer) { clearTimeout(iptvUi.retryTimer); iptvUi.retryTimer = null; }
+    if (iptvUi.recoverTimer) { clearTimeout(iptvUi.recoverTimer); iptvUi.recoverTimer = null; }
     iptvStopStatusPoll();
     if (iptvUi.ch && (iptvUi.ch.hls || iptvUi.ch.hls_probe)) { iptvTsControl(iptvUi.ch.id, "stop", false); }
     iptvUi.paused = false;
@@ -6859,12 +7303,15 @@
     if (iptvUi.hls) { try { iptvUi.hls.destroy(); } catch (e) { } iptvUi.hls = null; }
     if (v) { v.onerror = null; try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) { } }
     if ($("iptvvideo-wrap")) { $("iptvvideo-wrap").className = "hidden"; }
+    iptvVideoBodyClass(false);
     if ($("iptv-now")) { $("iptv-now").className = "hidden"; }
     iptvUi.playing = false;
     iptvUi.ch = null;
+    iptvUi.tsStatus = null;
+    iptvUi.tsDenied = "";
     iptvUi.directFallback = false;
     if (!restore) { mode = "live"; return; }
-    if (menuDest !== "menu") { menuDest = "page"; }
+    if (menuDest !== "menu" && menuDest !== "guide" && menuDest !== "recs" && menuDest !== "sched") { menuDest = "page"; }
     mode = "iptvrestore";
     /* Stopping a stream returns to the Internet TV page that launched it; show
        that page straight away while live TV is restored underneath. */
@@ -6897,6 +7344,22 @@
             log("iptv: live restored");
             if (c) { showOsd("CH " + c.lcn, c.name || ""); }
             openMenu();
+          } else if (menuDest === "guide") {
+            mode = "live";
+            log("iptv: live restored -> guide");
+            if (c) { showOsd("CH " + c.lcn, c.name || ""); }
+            openGuide();
+          } else if (menuDest === "recs") {
+            mode = "live";
+            log("iptv: live restored -> recordings");
+            if (c) { showOsd("CH " + c.lcn, c.name || ""); }
+            openRecs();
+          } else if (menuDest === "sched") {
+            mode = "live";
+            log("iptv: live restored -> scheduler");
+            if (c) { showOsd("CH " + c.lcn, c.name || ""); }
+            openRecs();
+            openScheduler();
           } else if (menuDest === "page" && iptvUi.open && iptvUi.view === "channels" && iptvUi.current) {
             mode = "iptv";
             iptvUi.focus = "list";
@@ -7615,10 +8078,15 @@
     if (infoUi.kind === "play") { renderPlayInfo(); return; }
     if (infoUi.kind === "iptv") { renderIptvInfo(); return; }
     var d = infoUi.data;
+    var tsPaused = (ts.mode === "paused");
+    var tsSeeking = (ts.seekTarget !== null);
+    var tsBehind = (ts.mode === "behind");
+    var tsInfo = tsPaused || tsSeeking || tsBehind;
+    var tq = tsInfo ? tsPosition() : null;
     var lcn = d ? d.lcn : infoUi.lcn;
     var name = d ? d.name : (infoChannelFor(lcn).name || "");
     var src = d ? d.source : "";
-    $("ip-ch").textContent = "CH " + lcn + (src === "eit" ? " (EIT)" : "") + " \u00b7 " + name;
+    $("ip-ch").textContent = liveInfoHeaderText();
     var tag = $("ip-tag");
     tag.textContent = infoUi.view ? "ENGINEERING" : "INFO";
     tag.className = "iptag" + (infoUi.view ? " eng" : "");
@@ -7631,7 +8099,13 @@
       body.appendChild(el("div", "ip-title", "Loading\u2026"));
       body.appendChild(el("div", "ip-tech", infoTechLine({ bridge: b })));
       $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  LIVE";
-      $("ip-hint").textContent = "INFO: engineering  \u00b7  BACK: close";
+      $("ip-hint").textContent = tsInfo
+        ? (tsPaused
+          ? "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: resume  \u00b7  BACK: hide"
+          : "LEFT/RIGHT: -30/+30 s  \u00b7  INFO: engineering  \u00b7  BACK: close")
+        : (infoUi.view
+          ? "INFO: close  \u00b7  BACK: close"
+          : "INFO: engineering  \u00b7  BACK: close");
       return;
     }
     if (!infoUi.view) {
@@ -7646,7 +8120,16 @@
       body.appendChild(ipArt);
       body.appendChild(el("div", "ip-title", d.title || "No programme guide information"));
       var m = el("div", "ip-meta");
-      if (d.start && d.stop) {
+      if (tsInfo) {
+        var stEl = el("b", tsPaused ? "ip-paused" : "", tsPaused ? "Paused" : (tsSeeking ? "Seeking" : "Behind live"));
+        stEl.id = "ip-ts-state";
+        m.appendChild(stEl);
+        var spEl = el("span", "", " " + tsFmt(tq.pos) + " / " + tsFmt(tq.rec) +
+          "  \u00b7  " + tsFmt(tq.behind) + " behind live");
+        spEl.id = "ip-ts-pos";
+        m.appendChild(spEl);
+        if (d.start && d.stop) { m.appendChild(document.createTextNode("  \u00b7  " + localClock(d.start) + " \u2013 " + localClock(d.stop))); }
+      } else if (d.start && d.stop) {
         m.appendChild(el("b", "", localClock(d.start) + " \u2013 " + localClock(d.stop)));
         m.appendChild(document.createTextNode("  \u00b7  " + infoRemain(d.stop - nowSec)));
       }
@@ -7654,11 +8137,14 @@
       if (ep) { m.appendChild(document.createTextNode("  \u00b7  " + ep)); }
       if (d.rating) { m.appendChild(document.createTextNode("  \u00b7  " + d.rating)); }
       body.appendChild(m);
-      if (d.start && d.stop > d.start) {
+      if (tsInfo || (d.start && d.stop > d.start)) {
         var bar = el("div", "ip-bar");
         var fill = el("i", "");
-        var pct = Math.max(0, Math.min(100, (nowSec - d.start) / (d.stop - d.start) * 100));
+        var pct = tsInfo
+          ? (tq.rec > 0 ? Math.max(0, Math.min(100, (tq.pos / tq.rec) * 100)) : 0)
+          : Math.max(0, Math.min(100, (nowSec - d.start) / (d.stop - d.start) * 100));
         fill.style.width = pct.toFixed(1) + "%";
+        if (tsInfo) { fill.id = "ip-ts-fill"; }
         bar.appendChild(fill);
         body.appendChild(bar);
       }
@@ -7668,7 +8154,11 @@
       }
       body.appendChild(el("div", "ip-tech", infoTechLine(d)));
       $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  LIVE";
-      $("ip-hint").textContent = "INFO: engineering  \u00b7  BACK: close";
+      $("ip-hint").textContent = tsInfo
+        ? (tsPaused
+          ? "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: resume  \u00b7  BACK: hide"
+          : "LEFT/RIGHT: -30/+30 s  \u00b7  INFO: engineering  \u00b7  BACK: close")
+        : "INFO: engineering  \u00b7  BACK: close";
       return;
     }
 
@@ -7739,6 +8229,12 @@
     var ep2 = [d.episode, d.subtitle, d.rating].filter(Boolean).join(" \u00b7 ");
     c3.appendChild(infoPanelRow("Details", ep2 || "\u2014", ep2 ? "" : "dim"));
     c3.appendChild(infoPanelRow("Next", d.nextStart ? localClock(d.nextStart) + "  " + (d.next || "") : (d.next || "\u2014"), d.next ? "" : "dim"));
+    if (tsInfo) {
+      c3.appendChild(el("div", "ip-sec sp", "Timeshift"));
+      c3.appendChild(infoPanelRow("State", tsPaused ? "PAUSED" : (tsSeeking ? "SEEKING" : "BEHIND LIVE"), tsPaused ? "amber" : "green"));
+      c3.appendChild(infoPanelRow("Position", tsFmt(tq.pos) + " / " + tsFmt(tq.rec)));
+      c3.appendChild(infoPanelRow("Behind", tsFmt(tq.behind)));
+    }
     c3.appendChild(el("div", "ip-sec sp", "Timing / system"));
     c3.appendChild(infoPanelRow("Clock", localDateLabel(Math.floor(Date.now() / 1000)) + "  " + localClock(Math.floor(Date.now() / 1000)) + "  " + infoTZ(), "green"));
     c3.appendChild(infoPanelRow("HDFR", (daemon.version || "?") + "  \u00b7  " + (daemon.engine || "?")));
@@ -7749,9 +8245,17 @@
     var foot = "HDFR " + (daemon.version || "") + "  \u00b7  " + infoTZ();
     if (infoUi.note) { foot = infoUi.note + "  \u00b7  " + foot; }
     $("ip-foot").textContent = foot;
-    $("ip-hint").textContent = b.audioN > 1
-      ? "UP/DOWN: audio  \u00b7  OK: switch  \u00b7  INFO: info view  \u00b7  BACK: close"
-      : "INFO: info view  \u00b7  BACK: close";
+    if (tsInfo) {
+      $("ip-hint").textContent = tsPaused
+        ? (b.audioN > 1
+          ? "UP/DOWN: audio  \u00b7  OK: switch  \u00b7  PLAY: resume  \u00b7  INFO: close"
+          : "PLAY: resume  \u00b7  INFO: close  \u00b7  BACK: hide")
+        : "LEFT/RIGHT: -30/+30 s  \u00b7  INFO: close  \u00b7  BACK: close";
+    } else {
+      $("ip-hint").textContent = b.audioN > 1
+        ? "UP/DOWN: audio  \u00b7  OK: switch  \u00b7  INFO: close  \u00b7  BACK: close"
+        : "INFO: close  \u00b7  BACK: close";
+    }
   }
 
   function infoApplyAudio(idx) {
@@ -7800,6 +8304,49 @@
     return (mbps >= 10 ? mbps.toFixed(0) : mbps.toFixed(1)) + " Mb/s avg";
   }
 
+  function playInfoHeaderText() {
+    var r = infoUi.rec || {};
+    var lcn = r.lcn || pb.lcn || 0;
+    var name = r.channel || pb.channel || "";
+    var paused = (pb.mode === "paused");
+    var seeking = (pb.seekTarget !== null);
+    return "RECORDING" + (lcn ? "  \u00b7  CH " + lcn + (name ? " \u00b7 " + name : "") : (name ? "  \u00b7  " + name : "")) +
+      (paused ? "  \u00b7  PAUSED" : (seeking ? "  \u00b7  SEEKING" : ""));
+  }
+
+  /* In-place playback Info updates (position text + playback location bar) so
+     the window does not rebuild/flash while the every-second tick runs. */
+  function updatePlayInfo() {
+    if (mode !== "pinfo" || infoUi.kind !== "play" || infoUi.view) { return; }
+    var posEl = $("ip-pb-pos"), fillEl = $("ip-pb-fill"), stEl = $("ip-pb-state");
+    if (!posEl && !fillEl) { return; }
+    var r = infoUi.rec || {};
+    var pos = num(pbDisplayPos());
+    var total = pb.total > 0 ? pb.total : num(r.duration);
+    var left = Math.max(0, total - pos);
+    var paused = (pb.mode === "paused");
+    var seeking = (pb.seekTarget !== null);
+    $("ip-ch").textContent = playInfoHeaderText();
+    if (stEl) {
+      stEl.className = paused ? "ip-paused" : "";
+      stEl.textContent = paused ? "Paused" : (seeking ? "Seeking" : "Playing");
+    }
+    if (posEl) { posEl.textContent = " " + pbFmt(pos) + (total > 0 ? " / " + pbFmt(total) : ""); }
+    var leftEl = $("ip-pb-left");
+    if (leftEl && total > 0) { leftEl.textContent = "  \u00b7  " + (left > 0 ? pbFmt(left) + " left" : "at end"); }
+    var endsEl = $("ip-pb-ends");
+    if (endsEl) {
+      var ends = pbEndsAt(pos);
+      endsEl.textContent = (ends && !paused) ? ("  \u00b7  Ends " + localClock(ends)) : "";
+    }
+    if (fillEl) {
+      fillEl.style.width = (total > 0 ? Math.max(0, Math.min(100, (pos / total) * 100)) : 0).toFixed(1) + "%";
+    }
+    $("ip-hint").textContent = paused
+      ? "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: resume  \u00b7  BACK: hide"
+      : "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: pause  \u00b7  INFO: engineering  \u00b7  BACK: close";
+  }
+
   function renderPlayInfo() {
     var r = infoUi.rec || {};
     var lcn = r.lcn || pb.lcn || 0;
@@ -7809,9 +8356,10 @@
     var total = pb.total > 0 ? pb.total : num(r.duration);
     var left = Math.max(0, total - pos);
     var paused = (pb.mode === "paused");
+    var seeking = (pb.seekTarget !== null);
     var stT = r.started_at || r.start || 0;
     var enT = r.end || r.stop || 0;
-    $("ip-ch").textContent = "RECORDING" + (lcn ? "  ·  CH " + lcn + (name ? " \u00b7 " + name : "") : (name ? "  ·  " + name : "")) + (paused ? "  ·  PAUSED" : "");
+    $("ip-ch").textContent = playInfoHeaderText();
     var tag = $("ip-tag");
     tag.textContent = infoUi.view ? "ENGINEERING" : "INFO";
     tag.className = "iptag" + (infoUi.view ? " eng" : "");
@@ -7830,21 +8378,28 @@
         m.appendChild(el("b", "", localDateLabel(stT) + (enT ? " \u00b7 " + localClock(stT) + " \u2013 " + localClock(enT) : " \u00b7 " + localClock(stT))));
         m.appendChild(document.createTextNode("  \u00b7  "));
       }
-      if (paused) {
-        m.appendChild(el("b", "ip-paused", "Paused"));
-        m.appendChild(document.createTextNode(" " + pbFmt(pos) + (total > 0 ? " / " + pbFmt(total) : "")));
-      } else {
-        m.appendChild(document.createTextNode("Playing " + pbFmt(pos) + (total > 0 ? " / " + pbFmt(total) : "")));
-      }
+      var stEl = el("b", paused ? "ip-paused" : "", paused ? "Paused" : (seeking ? "Seeking" : "Playing"));
+      stEl.id = "ip-pb-state";
+      m.appendChild(stEl);
+      var posEl = el("span", "", " " + pbFmt(pos) + (total > 0 ? " / " + pbFmt(total) : ""));
+      posEl.id = "ip-pb-pos";
+      m.appendChild(posEl);
       if (total > 0) {
-        m.appendChild(document.createTextNode("  \u00b7  " + (left > 0 ? pbFmt(left) + " left" : "at end")));
+        var leftEl = el("span", "", "  \u00b7  " + (left > 0 ? pbFmt(left) + " left" : "at end"));
+        leftEl.id = "ip-pb-left";
+        m.appendChild(leftEl);
         var ends = pbEndsAt(pos);
-        if (ends && !paused) { m.appendChild(document.createTextNode("  \u00b7  Ends " + localClock(ends))); }
+        if (ends && !paused) {
+          var endsEl = el("span", "", "  \u00b7  Ends " + localClock(ends));
+          endsEl.id = "ip-pb-ends";
+          m.appendChild(endsEl);
+        }
       }
       body.appendChild(m);
       if (total > 0) {
         var bar = el("div", "ip-bar");
         var fill = el("i", "");
+        fill.id = "ip-pb-fill";
         fill.style.width = Math.max(0, Math.min(100, (pos / total) * 100)).toFixed(1) + "%";
         bar.appendChild(fill);
         body.appendChild(bar);
@@ -7858,7 +8413,9 @@
       if (!tech.length) { tech.push("Saved recording"); }
       body.appendChild(el("div", "ip-tech", tech.join("  \u00b7  ")));
       $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  PLAYBACK";
-      $("ip-hint").textContent = "INFO: engineering  \u00b7  " + (paused ? "PLAY: resume  \u00b7  BACK: hide" : "BACK: close");
+      $("ip-hint").textContent = paused
+        ? "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: resume  \u00b7  BACK: hide"
+        : "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: pause  \u00b7  INFO: engineering  \u00b7  BACK: close";
       return;
     }
 
@@ -7911,7 +8468,7 @@
     eng.appendChild(c1); eng.appendChild(c2); eng.appendChild(c3);
     body.appendChild(eng);
     $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  " + infoTZ();
-    $("ip-hint").textContent = "INFO: info view  \u00b7  " + (paused ? "PLAY: resume  \u00b7  BACK: hide" : "BACK: close");
+    $("ip-hint").textContent = "INFO: close  \u00b7  " + (paused ? "PLAY: resume  \u00b7  BACK: hide" : "BACK: close");
   }
 
   function openPlayInfo() {
@@ -7977,6 +8534,20 @@
       }
     } else if (c.indexOf(" iptv-info ") >= 0) {
       document.body.className = c.replace(" iptv-info ", " ").replace(/^\s+|\s+$/g, "");
+    }
+  }
+
+  /* The HTML <video> overlay sits at z-index 200 above #stage (0), so toasts
+     and other stage UI must raise #stage above it while IPTV video is shown.
+     Info already does this with iptv-info (z-index 300). */
+  function iptvVideoBodyClass(on) {
+    var c = " " + String(document.body.className || "") + " ";
+    if (on) {
+      if (c.indexOf(" iptv-video ") < 0) {
+        document.body.className = (document.body.className ? document.body.className + " " : "") + "iptv-video";
+      }
+    } else if (c.indexOf(" iptv-video ") >= 0) {
+      document.body.className = c.replace(" iptv-video ", " ").replace(/^\s+|\s+$/g, "");
     }
   }
 
@@ -8052,7 +8623,9 @@
     var playlist = infoUi.iptvPlaylist || "";
     var st = iptvVideoStats();
     var nowSec = Math.floor(Date.now() / 1000);
-    $("ip-ch").textContent = "INTERNET TV  \u00b7  " + (ch.name || "Stream");
+    var showRing = !iptvUi.tsDenied && !iptvUi.directFallback &&
+      (iptvUi.paused || !!iptvUi.tsStatus);
+    $("ip-ch").textContent = "INTERNET TV  \u00b7  " + (ch.name || "Stream") + (iptvUi.paused ? "  \u00b7  PAUSED" : "");
     var tag = $("ip-tag");
     tag.textContent = infoUi.view ? "ENGINEERING" : "INFO";
     tag.className = "iptag" + (infoUi.view ? " eng" : "");
@@ -8082,13 +8655,45 @@
       body.appendChild(ipArt);
       body.appendChild(el("div", "ip-title", ch.name || "Internet TV"));
       var m = el("div", "ip-meta");
-      m.appendChild(el("b", "", iptvUi.paused ? "PAUSED" : "LIVE IPTV"));
-      if (ch.quality) { m.appendChild(document.createTextNode("  \u00b7  " + ch.quality)); }
-      m.appendChild(document.createTextNode("  \u00b7  " + iptvStreamKind(ch)));
-      if (ch.group) { m.appendChild(document.createTextNode("  \u00b7  " + ch.group)); }
+      if (iptvUi.paused) {
+        m.appendChild(el("b", "ip-paused", "Paused"));
+        if (ch.quality) { m.appendChild(document.createTextNode("  \u00b7  " + ch.quality)); }
+        if (ch.group) { m.appendChild(document.createTextNode("  \u00b7  " + ch.group)); }
+      } else {
+        m.appendChild(el("b", "", "LIVE IPTV"));
+        if (ch.quality) { m.appendChild(document.createTextNode("  \u00b7  " + ch.quality)); }
+        m.appendChild(document.createTextNode("  \u00b7  " + iptvStreamKind(ch)));
+        if (ch.group) { m.appendChild(document.createTextNode("  \u00b7  " + ch.group)); }
+        if (showRing) {
+          var offNow = iptvPlayheadOffset();
+          if (offNow > 0) { m.appendChild(document.createTextNode("  \u00b7  " + iptvTimeFmt(offNow) + " behind live")); }
+        }
+      }
       body.appendChild(m);
+      if (showRing) {
+        var ring = iptvRingFill();
+        var ringRow = el("div", "ip-bufrow");
+        ringRow.appendChild(el("span", "ip-buflab", "Ring fill"));
+        var rpos = el("span", "ip-bufval", iptvTimeFmt(ring.sec) + " / " + iptvTimeFmt(ring.max));
+        rpos.id = "ip-ring-pos";
+        ringRow.appendChild(rpos);
+        body.appendChild(ringRow);
+        var rbar = el("div", "ip-bar ring");
+        var rfill = el("i", "");
+        rfill.id = "ip-ring-fill";
+        rfill.style.width = (ring.sec / ring.max * 100).toFixed(1) + "%";
+        rbar.appendChild(rfill);
+        var rmark = el("span", "ip-ring-mark");
+        rmark.id = "ip-ring-mark";
+        rbar.appendChild(rmark);
+        body.appendChild(rbar);
+        body.appendChild(el("div", "ip-next", iptvUi.paused
+          ? "White marker is the playhead \u00b7 auto-resume at live when it reaches the oldest edge"
+          : "White marker is the playhead \u00b7 LEFT/RIGHT: -30/+30 s"));
+        iptvUpdatePauseBar();
+      }
       if (st.w && st.h) {
-        body.appendChild(el("div", "ip-next", "Picture  " + st.w + "\u00d7" + st.h + (st.paused ? "  \u00b7  Paused" : "")));
+        body.appendChild(el("div", "ip-next", "Picture  " + st.w + "\u00d7" + st.h));
       }
       var descParts = [];
       if (playlist) { descParts.push("Playlist: " + playlist); }
@@ -8096,12 +8701,12 @@
       if (ch.geo_blocked) { descParts.push("Marked geo-blocked"); }
       if (ch.not_247) { descParts.push("Marked not 24/7"); }
       body.appendChild(el("div", "ip-desc", descParts.join("  \u00b7  ")));
-      if (ch.source) { body.appendChild(el("div", "ip-next", "Source  " + ch.source)); }
-      body.appendChild(el("div", "ip-tech", iptvInfoTechLine(ch, st)));
       $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  INTERNET TV";
       $("ip-hint").textContent = iptvUi.paused
         ? "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: resume  \u00b7  STOP: stop  \u00b7  BACK: close"
-        : "INFO: engineering  \u00b7  BACK: close";
+        : (showRing
+          ? "LEFT/RIGHT: -30/+30 s  \u00b7  INFO: engineering  \u00b7  BACK: close"
+          : "INFO: engineering  \u00b7  BACK: close");
       return;
     }
 
@@ -8139,13 +8744,12 @@
     c3.appendChild(infoPanelRow("Clock", localDateLabel(nowSec) + "  " + localClock(nowSec) + "  " + infoTZ(), "green"));
     c3.appendChild(infoPanelRow("HDFR", (daemon.version || "?") + "  \u00b7  Internet TV"));
     c3.appendChild(infoPanelRow("Engine", iptvStreamKind(ch) === "HLS" ? "hls.js 1.2.0" : "native video"));
-    c3.appendChild(infoPanelRow("Source", "proxied via hdfrd", "dim"));
     eng.appendChild(c1); eng.appendChild(c2); eng.appendChild(c3);
     body.appendChild(eng);
     $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  " + infoTZ();
     $("ip-hint").textContent = iptvUi.paused
       ? "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: resume  \u00b7  STOP: stop  \u00b7  BACK: close"
-      : "INFO: info view  \u00b7  BACK: close";
+      : "INFO: close  \u00b7  BACK: close";
   }
 
   function openIptvInfo() {
@@ -8169,27 +8773,47 @@
     log("iptvinfo: open id=" + iptvUi.ch.id + " name=" + JSON.stringify(iptvUi.ch.name || ""));
   }
 
+  function infoResetCountdown(ms) {
+    var el = $("ip-cd");
+    if (!el) { return; }
+    el.style.webkitTransition = "none";
+    el.style.transition = "none";
+    el.style.webkitTransform = "scaleY(1)";
+    el.style.transform = "scaleY(1)";
+    void el.offsetHeight;
+    el.style.webkitTransition = "transform " + ms + "ms linear";
+    el.style.transition = "transform " + ms + "ms linear";
+    el.style.webkitTransform = "scaleY(0)";
+    el.style.transform = "scaleY(0)";
+  }
+
   function infoArmTimer() {
     if (infoUi.timer) { clearTimeout(infoUi.timer); infoUi.timer = null; }
-    if (mode === "pinfo" && pb.mode === "paused") { return; } /* pause window stays until hidden/resumed */
-    if (mode === "iptvinfo" && iptvUi.paused) { return; } /* paused Info stays until BACK/OK/STOP */
-    var ms = infoUi.view ? 60000 : 20000;
+    /* All Info windows close after 5 s, Engineering after 10 s (0.9.73). */
+    var ms = infoUi.view ? 10000 : 5000;
     infoUi.timer = setTimeout(function () {
       if (mode === "info" || mode === "pinfo" || mode === "iptvinfo") { closeInfo(); }
     }, ms);
+    infoResetCountdown(ms);
   }
 
   function infoStartTick() {
     if (infoUi.tick) { clearInterval(infoUi.tick); }
     infoUi.tick = setInterval(function () {
       if (mode !== "info" && mode !== "pinfo" && mode !== "iptvinfo") { return; }
-      if (mode === "pinfo" && infoUi.kind === "play" && infoUi.view === 0) {
-        renderPlayInfo();
+      if (mode === "pinfo" && infoUi.kind === "play" && infoUi.view === 0 && $("ip-pb-fill")) {
+        updatePlayInfo();
         return;
       }
       if (mode === "iptvinfo") {
         var iclk = $("ip-clock");
         if (iclk) { iclk.textContent = localClock(Math.floor(Date.now() / 1000)); }
+        if (iptvUi.paused || $("ip-ring-mark")) { iptvUpdatePauseBar(); }
+        return;
+      }
+      if (mode === "info" && infoUi.kind === "live" && !infoUi.view &&
+          (ts.mode === "paused" || ts.mode === "behind" || ts.seekTarget !== null)) {
+        updateLiveTsInfo();
         return;
       }
       var clock = $("ip-clock");
@@ -8236,7 +8860,7 @@
     else if (mode === "iptvinfo") { mode = "iptvplay"; }
     if (infoUi.kind === "play") { infoUi.rec = null; infoUi.streams = null; infoUi.streamErr = ""; }
     if (infoUi.kind === "iptv") { infoUi.iptvCh = null; infoUi.iptvPlaylist = ""; }
-    if (infoUi.pausedWas && ts.mode === "paused") { showTsOsd(); }
+    if (infoUi.pausedWas && ts.mode === "paused") { hideTsOsd(); }
     infoUi.pausedWas = false;
     log("info: close");
   }
@@ -8446,6 +9070,7 @@
     microUi.open = true;
     microUi.sel = 0;
     clearDigits(); hideOsd(); hideMsg(); weakHide();
+    if ($("iptv-now")) { $("iptv-now").className = "hidden"; }
     if ($("micro")) { $("micro").className = ""; }
     microRefresh();
     if (microUi.timer) { clearInterval(microUi.timer); }
@@ -8469,6 +9094,15 @@
     microUi.sel = (microUi.sel + d + MICRO_ITEMS.length) % MICRO_ITEMS.length;
     microRefresh();
     log("micro: sel=" + microUi.sel + " " + MICRO_ITEMS[microUi.sel].label);
+  }
+
+  function pbMicroActivate() {
+    var sel = microUi.sel;
+    var labels = ["guide", "recs", "sched", "iptv", "menu"];
+    var dest = labels[sel] || "recs";
+    microClose();
+    log("play micro: activate " + (MICRO_ITEMS[sel] ? MICRO_ITEMS[sel].label : dest));
+    finishPlayback("micro", dest);
   }
 
   function microActivate() {
@@ -8509,16 +9143,26 @@
     }
     if (mode === "info") {
       if (kc === K.INFO) {
-        infoUi.view = infoUi.view ? 0 : 1;
+        if (infoUi.view) { closeInfo(); log("info: close via INFO"); return; }
+        infoUi.view = 1;
         infoUi.note = "";
-        if (infoUi.view) {
-          var ib = infoUi.data && infoUi.data.bridge;
-          infoUi.audioSel = ib && ib.audioCur >= 0 ? ib.audioCur : 0;
-        }
+        var ib = infoUi.data && infoUi.data.bridge;
+        infoUi.audioSel = ib && ib.audioCur >= 0 ? ib.audioCur : 0;
         renderInfo();
         infoArmTimer();
-        log("info: view=" + infoUi.view);
+        log("info: view=1 (INFO closes)");
         return;
+      }
+      if (ts.active && ts.mode !== "off" && (kc === K.LEFT || kc === K.RIGHT)) {
+        tsSeekBy(kc === K.LEFT ? -30 : 30);
+        return;
+      }
+      if (ts.mode === "paused") {
+        if ((kc === K.PLAY || kc === K.OK) && !infoUi.view) {
+          closeInfo(); tsTogglePause(); return;
+        }
+        if (kc === K.PLAY) { closeInfo(); tsTogglePause(); return; }
+        if (kc === K.STOP) { closeInfo(); tsSync(); return; }
       }
       if (infoUi.view && (kc === K.UP || kc === K.DOWN)) {
         var ab = infoUi.data && infoUi.data.bridge;
@@ -8547,14 +9191,16 @@
     }
     if (mode === "pinfo") {
       if (kc === K.INFO) {
-        infoUi.view = infoUi.view ? 0 : 1;
+        if (infoUi.view) { closeInfo(); log("pinfo: close via INFO"); return; }
+        infoUi.view = 1;
         renderPlayInfo();
         infoArmTimer();
-        log("pinfo: view=" + infoUi.view);
+        log("pinfo: view=1 (INFO closes)");
         return;
       }
       if (kc === K.BACK || kc === K.EXIT) { closeInfo(); return; }
-      if (kc === K.PLAY) { pbTogglePause(); return; }
+      if (kc === K.DOWN) { closeInfo(); microOpen(); return; }
+      if (kc === K.PLAY || kc === K.OK) { pbTogglePause(); return; }
       if (kc === K.LEFT) { pbSeekBy(-30); return; }
       if (kc === K.RIGHT) { pbSeekBy(30); return; }
       if (kc === K.STOP) { closeInfo(); finishPlayback("key"); return; }
@@ -8562,11 +9208,25 @@
       return;
     }
     if (mode === "play") {
+      if (microUi.open) {
+        if (kc === K.LEFT) { microMove(-1); return; }
+        if (kc === K.RIGHT) { microMove(1); return; }
+        if (kc === K.OK) { pbMicroActivate(); return; }
+        if (kc === K.DOWN || kc === K.UP) { microClose(); return; }
+        if (kc === K.BACK || kc === K.EXIT) { microClose(); return; }
+        if (kc === K.MENU) { microClose(); finishPlayback("menu", "menu"); return; }
+        if (kc === K.GUIDE) { microClose(); finishPlayback("micro", "guide"); return; }
+        if (kc === K.APPS) { microClose(); finishPlayback("micro", "recs"); return; }
+        if (kc === K.INFO) { microClose(); openPlayInfo(); return; }
+        if (kc === K.PLAY) { pbTogglePause(); return; }
+        return;
+      }
       if (pb.restoring || pb.starting) { return; }
       if (kc === K.INFO) { openPlayInfo(); return; }
-      if (kc === K.PLAY) { pbTogglePause(); return; }
+      if (kc === K.PLAY || kc === K.OK) { pbTogglePause(); return; }
       if (kc === K.LEFT) { pbSeekBy(-30); return; }
       if (kc === K.RIGHT) { pbSeekBy(30); return; }
+      if (kc === K.DOWN) { microToggle(); return; }
       if (kc === K.STOP) { finishPlayback("key"); return; }
       if (kc === K.BACK || kc === K.EXIT) {
         if (pb.mode === "paused") { hideTsOsd(); log("play: back while paused (window stays hidden)"); return; }
@@ -8745,6 +9405,7 @@
     if (mode === "chpick") {
       if (kc === K.LEFT) { cpMove(-1); return; }
       if (kc === K.RIGHT) { cpMove(1); return; }
+      if (kc === K.UP) { cpClose(); return; }
       if (kc === K.OK) { cpTune(); return; }
       if (kc === K.BACK || kc === K.EXIT) { cpClose(); return; }
       if (kc === K.MENU) { cpClose(true); openMenu(); return; }
@@ -8934,21 +9595,32 @@
       return;
     }
 
+    if (mode === "iptvchpick") {
+      if (kc === K.LEFT) { iptvCpMove(-1); return; }
+      if (kc === K.RIGHT) { iptvCpMove(1); return; }
+      if (kc === K.UP || kc === K.DOWN || kc === K.BACK || kc === K.EXIT) { iptvCpClose(); return; }
+      if (kc === K.OK) { iptvCpSelect(); return; }
+      if (kc === K.MENU) { iptvCpClose(); iptvStop(true, "menu"); return; }
+      return;
+    }
+
     if (mode === "iptvwait" || mode === "iptvrestore") { return; }
 
     if (mode === "iptvinfo") {
       if (kc === K.INFO) {
-        infoUi.view = infoUi.view ? 0 : 1;
+        if (infoUi.view) { closeInfo(); log("iptvinfo: close via INFO"); return; }
+        infoUi.view = 1;
         renderIptvInfo();
         infoArmTimer();
-        log("iptvinfo: view=" + infoUi.view);
+        log("iptvinfo: view=1 (INFO closes)");
         return;
       }
       if (kc === K.BACK || kc === K.EXIT) { closeInfo(); return; }
-      if (kc === K.LEFT) { if (iptvUi.paused) { iptvSeekPause(-30); } return; }
-      if (kc === K.RIGHT) { if (iptvUi.paused) { iptvSeekPause(30); } return; }
+      if (kc === K.LEFT) { iptvSeekBy(-30); infoArmTimer(); return; }
+      if (kc === K.RIGHT) { iptvSeekBy(30); infoArmTimer(); return; }
       if (kc === K.OK) {
         if (iptvUi.paused) { closeInfo(); iptvTogglePause(); }
+        else { closeInfo(); }
         return;
       }
       if (kc === K.PLAY) {
@@ -8962,15 +9634,30 @@
     }
 
     if (mode === "iptvplay") {
+      if (microUi.open) {
+        if (kc === K.LEFT) { microMove(-1); return; }
+        if (kc === K.RIGHT) { microMove(1); return; }
+        if (kc === K.OK) { iptvMicroActivate(); return; }
+        if (kc === K.DOWN || kc === K.UP) { microClose(); return; }
+        if (kc === K.BACK || kc === K.EXIT) { microClose(); return; }
+        if (kc === K.MENU) { microClose(); iptvStop(true, "menu"); return; }
+        if (kc === K.GUIDE) { microClose(); iptvStop(true, "guide"); return; }
+        if (kc === K.APPS) { microClose(); iptvStop(true, "recs"); return; }
+        if (kc === K.INFO) { microClose(); openIptvInfo(); return; }
+        if (kc === K.PLAY) { if (iptvPauseAvailable(iptvUi.ch)) { iptvTogglePause(); } return; }
+        return;
+      }
       if (kc === K.BACK || kc === K.EXIT || kc === K.STOP) { iptvStop(true, "page"); return; }
       if (kc === K.MENU) { iptvStop(true, "menu"); return; }
       if (kc === K.INFO) { openIptvInfo(); return; }
       if (kc === K.OK) { iptvTogglePause(); return; }
       if (kc === K.PLAY) { if (iptvPauseAvailable(iptvUi.ch)) { iptvTogglePause(); } return; }
-      if (kc === K.LEFT) { if (iptvUi.paused) { iptvSeekPause(-30); } return; }
-      if (kc === K.RIGHT) { if (iptvUi.paused) { iptvSeekPause(30); } return; }
-      if (kc === K.UP || kc === K.CHUP) { iptvSwitch(-1); return; }
-      if (kc === K.DOWN || kc === K.CHDOWN) { iptvSwitch(1); return; }
+      if (kc === K.LEFT) { iptvSeekBy(-30); if (mode === "iptvplay") { openIptvInfo(); } return; }
+      if (kc === K.RIGHT) { iptvSeekBy(30); if (mode === "iptvplay") { openIptvInfo(); } return; }
+      if (kc === K.UP) { iptvCpOpen(); return; }
+      if (kc === K.DOWN) { microToggle(); return; }
+      if (kc === K.CHUP) { iptvSwitch(-1); return; }
+      if (kc === K.CHDOWN) { iptvSwitch(1); return; }
       return;
     }
 

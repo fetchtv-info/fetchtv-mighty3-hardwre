@@ -141,17 +141,52 @@ html, body {
 }
 #chpick .cp-mid .cp-prog { font-size: 38px; font-weight: 600; margin-top: 5px; }
 #chpick .cp-next {
-  margin-top: 8px;
-  font-size: 30px;
-  line-height: 1.2;
-  color: #dbe5ee;
+  margin-top: 6px;
+  font-size: 24px;
+  line-height: 1.25;
+  color: #b9c7d3;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#chpick .cp-mid .cp-next { font-size: 34px; margin-top: 10px; }
+#chpick .cp-mid .cp-next { font-size: 27px; margin-top: 8px; }
+#chpick .cp-next-when,
+#chpick .cp-next-title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#chpick .cp-next-title { color: #cdd9e4; }
 #chpick .cp-side .cp-prog, #chpick .cp-side .cp-name { color: #c6d1db; }
+
+#chpick .cp-meta { display: none; }
+#chpick.iptv-pick .cp-meta {
+  display: block;
+  margin-top: 2px;
+  padding: 0 16px;
+  min-height: 24px;
+  font-size: 22px;
+  line-height: 1.15;
+  color: #b9c7d3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#chpick.iptv-pick .cp-heart { color: #ff5c6c; margin-right: 8px; }
+#chpick.iptv-pick .cp-qual { color: #b9c7d3; }
+/* Internet TV channel chooser: same three boxes, channel name + meta only. */
+#chpick.iptv-pick .cp-box { background: rgba(6, 10, 14, 0.88); }
+#chpick.iptv-pick .cp-fill,
+#chpick.iptv-pick .cp-prog,
+#chpick.iptv-pick .cp-next { display: none; }
+#chpick.iptv-pick .cp-in { padding: 0 16px; }
+#chpick.iptv-pick .cp-name {
+  display: block;
+  padding-top: 56px;
+  font-size: 34px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #f2f6fa;
+}
+#chpick.iptv-pick .cp-mid .cp-name { padding-top: 70px; font-size: 38px; }
 
 #cp-clock {
   position: fixed;
@@ -747,7 +782,7 @@ html, body {
   position: fixed;
   left: 34px;
   bottom: 34px;
-  z-index: 60;
+  z-index: 400;
   background: rgba(8, 12, 16, 0.94);
   border: 1px solid rgba(87, 217, 163, 0.55);
   border-radius: 10px;
@@ -1100,6 +1135,21 @@ html, body {
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
   color: #eaf2f8;
 }
+#infop #ip-cd {
+  position: absolute;
+  right: 1px;
+  top: 1px;
+  bottom: 1px;
+  width: 2px;
+  border-radius: 2px;
+  background: #57d9a3;
+  opacity: 0.9;
+  pointer-events: none;
+  -webkit-transform-origin: 50% 100%;
+  transform-origin: 50% 100%;
+  -webkit-transform: scaleY(1);
+  transform: scaleY(1);
+}
 #infop .iphead {
   display: -webkit-box; display: -webkit-flex; display: flex;
   -webkit-align-items: baseline; align-items: baseline;
@@ -1176,12 +1226,27 @@ html, body {
 }
 #infop .ip-meta b { color: #ffffff; font-weight: 650; }
 #infop .ip-meta b.ip-paused { color: #ffcf6b; letter-spacing: 1px; text-transform: uppercase; }
+#infop #ip-pause-pos { margin-left: 10px; }
 #infop .ip-bar {
+  position: relative;
   height: 5px;
   margin-top: 8px;
   border-radius: 3px;
   background: #16222d;
   overflow: hidden;
+}
+#infop .ip-bar.offset i { margin-left: auto; }
+#infop .ip-bar.ring { overflow: visible; }
+#infop .ip-ring-mark {
+  position: absolute;
+  top: -3px;
+  width: 3px;
+  height: 11px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 4px rgba(255,255,255,0.6);
+  pointer-events: none;
 }
 #infop .ip-bar i {
   display: block;
@@ -1190,6 +1255,26 @@ html, body {
   border-radius: 3px;
   background: #57d9a3;
 }
+#infop .ip-bar.ring i { background: #4aa8d8; }
+#infop .ip-bufrow {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-justify-content: space-between; justify-content: space-between;
+  margin-top: 8px;
+  font-size: 25px;
+  line-height: 1.2;
+  color: #b9c6d2;
+}
+#infop .ip-buflab {
+  color: #8ea0b0;
+  letter-spacing: 0.02em;
+}
+#infop .ip-bufval {
+  font-family: Menlo, Consolas, monospace;
+  font-size: 24px;
+  color: #e6eef5;
+}
+#infop .ip-bufrow + .ip-bar { margin-top: 4px; }
+#infop .ip-bar + .ip-bufrow { margin-top: 9px; }
 #infop .ip-desc {
   margin-top: 9px;
   max-height: 78px;
@@ -1532,6 +1617,7 @@ html, body {
 #iptv .igsub.flag { color: #ff9b9b; }
 
   body.iptv-info #stage { z-index: 300; }
+  body.iptv-video #stage { z-index: 250; }
 
 #iptvvideo-wrap {
   position: fixed;
@@ -1556,16 +1642,6 @@ html, body {
 }
 #iptv-now-name { font-size: 40px; font-weight: 800; }
 #iptv-now-sub { margin-top: 4px; font-size: 25px; color: #c3d0db; }
-#iptv-pause {
-  position: absolute;
-  right: 44px; top: 36px;
-  padding: 14px 26px;
-  background: rgba(0, 0, 0, 0.82);
-  border-left: 4px solid #57d9a3;
-  color: #fff;
-}
-#iptv-pause-title { font-size: 38px; font-weight: 800; letter-spacing: 0.08em; }
-#iptv-pause-sub { margin-top: 4px; font-size: 24px; color: #c3d0db; }
 
 /* Every top-level screen must be positioned inside #stage, not the viewport:
    the per-screen rules above use position: fixed, which would otherwise escape
