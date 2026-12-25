@@ -441,12 +441,18 @@ func (s *iptvStore) loadPlaylist(ps *iptvPlaylistState, gen int) {
 	}
 	if err == nil {
 		prefix := cfg.ID + "-c"
+		remap := map[string]string{}
 		for i, ch := range chans {
 			ch.ID = prefix + strconv.Itoa(i)
+			oldKey := iptvLegacyChannelKey(cfg.ID, ch)
 			ch.Key = iptvChannelKey(cfg.ID, ch)
+			if oldKey != ch.Key {
+				remap[oldKey] = ch.Key
+			}
 			ch.LogoCache = iptvLogoURL(ch)
 		}
 		if s.h != nil {
+			s.migrateIPTVKeys(remap)
 			resMap := s.h.cfg().IPTVResolutions
 			for _, ch := range chans {
 				if res, ok := resMap[ch.Key]; ok {
@@ -543,9 +549,72 @@ var iptvChannelKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // iptvChannelKey is a stable per-playlist identity (hash of playlist id, stream
 // URL and clean name) so favourites, hidden marks and learned resolutions
 // survive playlist reordering, unlike the positional channel ID.
-func iptvChannelKey(playlistID string, ch *iptvChannel) string {
+func iptvLegacyChannelKey(playlistID string, ch *iptvChannel) string {
 	sum := sha256.Sum256([]byte(playlistID + "\n" + ch.URL + "\n" + ch.Name))
 	return hex.EncodeToString(sum[:8])
+}
+
+func iptvChannelKey(playlistID string, ch *iptvChannel) string {
+	// Strip the query/fragment so rotating stream tokens (Plex's X-Plex-Token
+	// changes every time the upstream playlist is regenerated) don't change
+	// the channel key and orphan favourites/hidden marks/resolution tags.
+	u := ch.URL
+	if pu, err := url.Parse(u); err == nil && pu.Host != "" {
+		pu.RawQuery = ""
+		pu.Fragment = ""
+		u = pu.String()
+	}
+	sum := sha256.Sum256([]byte(playlistID + "\n" + u + "\n" + ch.Name))
+	return hex.EncodeToString(sum[:8])
+}
+
+// migrateIPTVKeys rewrites stored favourite/hidden keys and resolution tags
+// from the old full-URL hash to the query-stripped hash. Called as each
+// playlist loads; entries whose token already rotated can't be mapped and are
+// left untouched (harmless).
+func (s *iptvStore) migrateIPTVKeys(remap map[string]string) {
+	if s.h == nil || len(remap) == 0 {
+		return
+	}
+	cfg, err := loadConfig(s.h.cfgPath)
+	if err != nil {
+		return
+	}
+	changed := false
+	remapList := func(list []string) []string {
+		out := make([]string, 0, len(list))
+		seen := map[string]bool{}
+		for _, k := range list {
+			if nk, ok := remap[k]; ok {
+				k = nk
+				changed = true
+			}
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
+		}
+		return out
+	}
+	cfg.IPTVFavourites = remapList(cfg.IPTVFavourites)
+	cfg.IPTVHidden = remapList(cfg.IPTVHidden)
+	for oldKey, newKey := range remap {
+		if v, ok := cfg.IPTVResolutions[oldKey]; ok {
+			delete(cfg.IPTVResolutions, oldKey)
+			if _, exists := cfg.IPTVResolutions[newKey]; !exists {
+				cfg.IPTVResolutions[newKey] = v
+			}
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	if err := saveConfig(s.h.cfgPath, cfg); err != nil {
+		s.log.Printf("iptv: key migration save failed: %v", err)
+		return
+	}
+	s.log.Printf("iptv: migrated %d channel key(s)", len(remap))
 }
 
 func parseIPTVResolution(s string) (w, h int, ok bool) {

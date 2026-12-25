@@ -5452,6 +5452,17 @@
       var op = parseFloat(cs.opacity);
       if (isNaN(op)) { op = 1; }
       if (op <= 0.01) { continue; }
+      /* object-fit lays the image out inside the content box, not the
+         padding box; scale the CSS padding by the element's live transform
+         (the #stage scale) to get the same box the browser uses. */
+      var boxR = { l: r.left, t: r.top, w: r.width, h: r.height };
+      var pl = parseFloat(cs.paddingLeft) || 0, pr2 = parseFloat(cs.paddingRight) || 0;
+      var pt = parseFloat(cs.paddingTop) || 0, pb = parseFloat(cs.paddingBottom) || 0;
+      if ((pl || pr2 || pt || pb) && im.offsetWidth > 0 && im.offsetHeight > 0) {
+        var sx = r.width / im.offsetWidth, sy = r.height / im.offsetHeight;
+        boxR = { l: r.left + pl * sx, t: r.top + pt * sy,
+          w: r.width - (pl + pr2) * sx, h: r.height - (pt + pb) * sy };
+      }
       /* Skip images hidden under another page/modal: the hit test at the
          image's centre must land on the image or one of its ancestors. */
       var px = r.left + r.width / 2, py = r.top + r.height / 2;
@@ -5481,32 +5492,49 @@
       var l = Math.max(r.left, clip.l), t = Math.max(r.top, clip.t);
       var rr = Math.min(r.right, clip.r), bb = Math.min(r.bottom, clip.b);
       if (rr - l < 1 || bb - t < 1) { continue; }
-      out.push({ img: im, rect: { l: r.left, t: r.top, w: r.width, h: r.height },
+      out.push({ img: im, rect: boxR,
         clip: { l: l, t: t, w: rr - l, h: bb - t }, fit: cs.objectFit || "fill", opacity: op, radius: rad });
     }
     return out;
+  }
+
+  /* The old Takin WebKit mis-scales SVG images when drawImage is given a
+     source rectangle on a visible HTMLImageElement (generated /api/artwork
+     placeholders are SVG and came out tiny). Rasterise SVG images through a
+     temporary canvas at their natural size first, then crop/scale that. */
+  function shotImageSource(im, iw, ih) {
+    var s = String(im.src || "");
+    var svg = /^data:image\/svg/i.test(s) || /\.svg(?:[?#]|$)/i.test(s) || /[?&]gen=1(?:&|#|$)/.test(s);
+    if (!svg) { return im; }
+    try {
+      var c = document.createElement("canvas");
+      c.width = iw; c.height = ih;
+      c.getContext("2d").drawImage(im, 0, 0, iw, ih);
+      return c;
+    } catch (e) { return im; }
   }
 
   function shotDrawImages(ctx, infos) {
     for (var i = 0; i < infos.length; i++) {
       var o = infos[i], im = o.img, iw = im.naturalWidth, ih = im.naturalHeight;
       var r = o.rect, fit = o.fit;
+      var src = shotImageSource(im, iw, ih);
       ctx.save();
       shotRoundRect(ctx, o.clip.l, o.clip.t, o.clip.w, o.clip.h, o.radius);
       ctx.clip();
       ctx.globalAlpha = o.opacity;
       if (fit === "cover") {
         var sc = Math.max(r.w / iw, r.h / ih), sw = r.w / sc, sh = r.h / sc;
-        ctx.drawImage(im, (iw - sw) / 2, (ih - sh) / 2, sw, sh, r.l, r.t, r.w, r.h);
+        ctx.drawImage(src, (iw - sw) / 2, (ih - sh) / 2, sw, sh, r.l, r.t, r.w, r.h);
       } else if (fit === "contain" || fit === "scale-down") {
         var sc2 = Math.min(r.w / iw, r.h / ih);
         if (fit === "scale-down" && sc2 > 1) { sc2 = 1; }
         var dw = iw * sc2, dh = ih * sc2;
-        ctx.drawImage(im, 0, 0, iw, ih, r.l + (r.w - dw) / 2, r.t + (r.h - dh) / 2, dw, dh);
+        ctx.drawImage(src, 0, 0, iw, ih, r.l + (r.w - dw) / 2, r.t + (r.h - dh) / 2, dw, dh);
       } else if (fit === "none") {
-        ctx.drawImage(im, r.l + (r.w - iw) / 2, r.t + (r.h - ih) / 2);
+        ctx.drawImage(src, r.l + (r.w - iw) / 2, r.t + (r.h - ih) / 2);
       } else {
-        ctx.drawImage(im, r.l, r.t, r.w, r.h);
+        ctx.drawImage(src, r.l, r.t, r.w, r.h);
       }
       ctx.restore();
     }
@@ -5558,37 +5586,61 @@
      (blurry generated backdrop), "black" or "transparent" (PNG alpha kept).
      The hardware video plane underneath is separate and never part of the
      browser layer. */
+  function shotCloneSvg(css, W, H, overlayOnly) {
+    var doc = document.documentElement.cloneNode(true);
+    var drop = doc.querySelectorAll("script,link[rel=stylesheet]");
+    for (var i = 0; i < drop.length; i++) { drop[i].parentNode.removeChild(drop[i]); }
+    var head = doc.querySelector("head");
+    var st = document.createElement("style");
+    st.textContent = css;
+    if (head) { head.appendChild(st); }
+    if (overlayOnly) {
+      var so = document.createElement("style");
+      so.textContent = "*{visibility:hidden !important;}" +
+        ".igbadge,.igfav{visibility:visible !important;}";
+      if (head) { head.appendChild(so); }
+    }
+    doc.setAttribute("style", "width:" + W + "px;height:" + H + "px;background:transparent;");
+    var body = doc.querySelector("body");
+    if (body) { body.setAttribute("style", "width:" + W + "px;height:" + H + "px;margin:0;background:transparent;overflow:hidden;"); }
+    var imgs = doc.querySelectorAll("img");
+    for (var n = imgs.length - 1; n >= 0; n--) {
+      if (imgs[n].parentNode) { imgs[n].parentNode.removeChild(imgs[n]); }
+    }
+    var xml = new XMLSerializer().serializeToString(doc);
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H +
+      '" viewBox="0 0 ' + W + ' ' + H + '"><foreignObject x="0" y="0" width="' + W + '" height="' + H + '">' +
+      xml + "</foreignObject></svg>";
+  }
+
+  function shotSvgURL(svg) {
+    return "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svg)));
+  }
+
+  function shotHasOverlays() {
+    var els = document.querySelectorAll(".igbadge,.igfav");
+    for (var i = 0; i < els.length; i++) {
+      var r = els[i].getBoundingClientRect();
+      if (r.width > 2 && r.height > 2) {
+        var c = window.getComputedStyle(els[i]);
+        if (c.display !== "none" && c.visibility !== "hidden") { return true; }
+      }
+    }
+    return false;
+  }
+
   function captureScreenUi(bg, cb) {
     bg = (bg === "transparent" || bg === "black" || bg === "blob") ? bg : "blob";
     var W = window.innerWidth || 1280, H = window.innerHeight || 720;
     try {
       var shotImgs = shotCollectImages(W, H);
+      var overlays = shotHasOverlays();
       var x = new XMLHttpRequest();
       x.open("GET", "/ui.css?t=" + new Date().getTime(), false);
       x.send();
       if (x.status !== 200) { cb(false, "stylesheet unavailable"); return; }
       var css = x.responseText;
-      var doc = document.documentElement.cloneNode(true);
-      var drop = doc.querySelectorAll("script,link[rel=stylesheet]");
-      for (var i = 0; i < drop.length; i++) { drop[i].parentNode.removeChild(drop[i]); }
-      var st = document.createElement("style");
-      st.textContent = css;
-      var head = doc.querySelector("head");
-      if (head) { head.appendChild(st); }
-      doc.setAttribute("style", "width:" + W + "px;height:" + H + "px;background:transparent;");
-      var body = doc.querySelector("body");
-      if (body) { body.setAttribute("style", "width:" + W + "px;height:" + H + "px;margin:0;background:transparent;overflow:hidden;"); }
-      /* Drop all <img> nodes from the clone; their areas are painted onto the
-         canvas after the SVG so Chromium never tries to fetch them inside the
-         SVG image (which would show the broken-image glyph). */
-      var imgs = doc.querySelectorAll("img");
-      for (var n = imgs.length - 1; n >= 0; n--) {
-        if (imgs[n].parentNode) { imgs[n].parentNode.removeChild(imgs[n]); }
-      }
-      var xml = new XMLSerializer().serializeToString(doc);
-      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H +
-        '" viewBox="0 0 ' + W + ' ' + H + '"><foreignObject x="0" y="0" width="' + W + '" height="' + H + '">' +
-        xml + "</foreignObject></svg>";
+      var svg = shotCloneSvg(css, W, H, false);
       var img = new Image();
       img.onload = function () {
         try {
@@ -5603,23 +5655,37 @@
           }
           ctx.drawImage(img, 0, 0);
           shotDrawImages(ctx, shotImgs);
-          var dataUrl = c.toDataURL("image/png");
-          var z = new XMLHttpRequest();
-          z.open("POST", "/api/screenshot", true);
-          z.setRequestHeader("Content-Type", "text/plain");
-          z.timeout = 20000;
-          z.onload = function () {
-            var j = null;
-            try { j = JSON.parse(z.responseText); } catch (e2) { }
-            if (z.status === 200 && j && j.ok) { cb(true, j.file); }
-            else { cb(false, "upload failed: HTTP " + z.status + " " + String(z.responseText).slice(0, 120)); }
+          function upload() {
+            try {
+              var dataUrl = c.toDataURL("image/png");
+              var z = new XMLHttpRequest();
+              z.open("POST", "/api/screenshot", true);
+              z.setRequestHeader("Content-Type", "text/plain");
+              z.timeout = 20000;
+              z.onload = function () {
+                var j = null;
+                try { j = JSON.parse(z.responseText); } catch (e2) { }
+                if (z.status === 200 && j && j.ok) { cb(true, j.file); }
+                else { cb(false, "upload failed: HTTP " + z.status + " " + String(z.responseText).slice(0, 120)); }
+              };
+              z.onerror = z.ontimeout = function () { cb(false, "upload failed"); };
+              z.send(dataUrl);
+            } catch (e3) { cb(false, "encode failed: " + e3.message); }
+          }
+          if (!overlays) { upload(); return; }
+          /* Badges/hearts sit above artwork on screen; since the images are
+             painted after the base SVG, redraw just those overlays on top. */
+          var ov = new Image();
+          ov.onload = function () {
+            try { ctx.drawImage(ov, 0, 0); } catch (e4) { }
+            upload();
           };
-          z.onerror = z.ontimeout = function () { cb(false, "upload failed"); };
-          z.send(dataUrl);
+          ov.onerror = function () { upload(); };
+          ov.src = shotSvgURL(shotCloneSvg(css, W, H, true));
         } catch (e3) { cb(false, "encode failed: " + e3.message); }
       };
       img.onerror = function () { cb(false, "render failed"); };
-      img.src = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svg)));
+      img.src = shotSvgURL(svg);
     } catch (e) { cb(false, String(e)); }
   }
 
@@ -8918,7 +8984,8 @@
     cecCall: function (fn, args) { return call(fn, args); },
     cec: function () {
       return { started: cecUi.started, ready: cecUi.ready, phys: cecUi.phys, last: cecUi.last,
-        frames: cecUi.frames, keys: cecUi.keys, err: cecUi.err, timer: !!cecUi.timer,
+        frames: cecUi.frames, keys: cecUi.keys, powerReplies: cecUi.powerReplies,
+        active: cecUi.active, otherPa: cecUi.otherPa, err: cecUi.err, timer: !!cecUi.timer, recent: cecUi.recent.slice(-8),
         cfg: !!(daemon && daemon.cec) };
     },
     shot: function (bg, cb) {
@@ -9154,7 +9221,7 @@
 
   /* ---------- HDMI-CEC bridge (opt-in, config key "cec") ---------------- */
 
-  var cecUi = { started: false, ready: false, timer: null, last: "", keys: 0, frames: 0, phys: "", err: "", initAt: 0 };
+  var cecUi = { started: false, ready: false, timer: null, last: "", keys: 0, frames: 0, phys: "", err: "", initAt: 0, powerReplies: 0, recent: [], active: false, last8FAt: 0, same8FReplies: 0, otherPa: "", physTimer: null, pendingRoute: "" };
   var CEC_KEYMAP = { "00": K.OK, "01": K.UP, "02": K.DOWN, "03": K.LEFT, "04": K.RIGHT, "0D": K.BACK };
 
   function cecParsePhysical() {
@@ -9163,6 +9230,102 @@
       var m = /physicalAddr:([0-9a-fA-F]{4})/.exec(s);
       return m ? m[1].toUpperCase() : "";
     } catch (e) { return ""; }
+  }
+
+  function cecRefreshPhys() {
+    if (!cecUi.ready || !p) { return false; }
+    var had = cecUi.phys;
+    var np = cecParsePhysical();
+    if (np && np !== had) {
+      log("cec: physical address " + had + " -> " + np);
+      cecUi.phys = np;
+      if (!had && cecUi.pendingRoute) {
+        var pr = cecUi.pendingRoute;
+        cecUi.pendingRoute = "";
+        if (pr === np) { cecUi.active = true; cecClaimActive("routing"); }
+        else { cecUi.active = false; }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /* After a page reload the CEC stack can briefly report no physical address
+     until the amp/TV re-announces topology. Wait for it instead of giving up
+     with phys="" (which made every later Routing Change unmatched). */
+  function cecWaitPhys() {
+    if (cecUi.physTimer) { return; }
+    var tries = 0;
+    function tick() {
+      cecUi.physTimer = null;
+      if (!cecUi.ready || !p) { return; }
+      if (cecUi.phys) {
+        if (!cecUi.pendingRoute && !cecUi.active) {
+          cecUi.active = true;
+          cecClaimActive("start");
+        }
+        return;
+      }
+      var np = cecParsePhysical();
+      if (!np) {
+        tries++;
+        if (tries <= 40) { cecUi.physTimer = setTimeout(tick, 500); }
+        else { log("cec: physical address still unknown after 20s"); }
+        return;
+      }
+      cecUi.phys = np;
+      log("cec: physical address learned " + np);
+      if (cecUi.pendingRoute) {
+        var pr = cecUi.pendingRoute;
+        cecUi.pendingRoute = "";
+        if (pr === np) { cecUi.active = true; cecClaimActive("routing"); }
+        else { cecUi.active = false; }
+      } else {
+        cecUi.active = true;
+        cecClaimActive("start");
+      }
+    }
+    cecUi.physTimer = setTimeout(tick, 300);
+  }
+
+  function cecClaimActive(why) {
+    if (!cecUi.ready || !p || !cecUi.active || !cecUi.phys ||
+        typeof p.Ag_HDMI_sendCECMs !== "function") { return; }
+    var tries = 0;
+    function attempt() {
+      if (!cecUi.ready || !p || !cecUi.active || !cecUi.phys) { return; }
+      tries++;
+      var r;
+      try { r = call("Ag_HDMI_sendCECMs", ["82" + cecUi.phys]); } catch (e) { r = "throw"; }
+      var ok = (r === 0 || String(r) === "0");
+      if (ok) {
+        log("cec: active source 82" + cecUi.phys + " ok (" + why + (tries > 1 ? ", try " + tries : "") + ")");
+        return;
+      }
+      log("cec: active source 82" + cecUi.phys + " failed " + r + " (" + why + ", try " + tries + ")");
+      if (r === "throw") { return; }
+      if (tries < 4) { setTimeout(attempt, 250 * tries); }
+    }
+    attempt();
+  }
+
+  function cecSendSimple(hex, why, maxTries) {
+    maxTries = maxTries || 3;
+    var tries = 0;
+    function attempt() {
+      if (!cecUi.ready || !p || typeof p.Ag_HDMI_sendCECMs !== "function") { return; }
+      tries++;
+      var r;
+      try { r = call("Ag_HDMI_sendCECMs", [hex]); } catch (e) { r = "throw"; }
+      var ok = (r === 0 || String(r) === "0");
+      if (ok) {
+        log("cec: " + why + " " + hex + " ok" + (tries > 1 ? " (try " + tries + ")" : ""));
+        return;
+      }
+      log("cec: " + why + " " + hex + " failed " + r + " (try " + tries + ")");
+      if (tries < maxTries && r !== "throw") { setTimeout(attempt, 200 * tries); }
+    }
+    attempt();
   }
 
   function cecStart() {
@@ -9185,33 +9348,138 @@
       return;
     }
     cecUi.phys = cecParsePhysical();
-    var active = "skip";
-    if (cecUi.phys && cecUi.phys !== "0000" && typeof p.Ag_HDMI_sendCECMs === "function") {
-      active = call("Ag_HDMI_sendCECMs", ["82" + cecUi.phys]);
-      log("cec: active source 82" + cecUi.phys + " -> " + active);
+    cecUi.pendingRoute = "";
+    if (cecUi.phys && cecUi.phys !== "0000") {
+      cecUi.active = true;
+      cecClaimActive("start");
+    } else {
+      cecUi.active = false;
+      log("cec: waiting for physical address");
+      cecWaitPhys();
     }
     try { cecUi.last = String(call("Ag_HDMI_getCECMs", [])); } catch (e) { cecUi.last = ""; }
+    cecUi.last8FAt = 0;
+    cecUi.same8FReplies = 0;
+    cecUi.otherPa = "";
     if (cecUi.timer) { clearInterval(cecUi.timer); }
-    cecUi.timer = setInterval(cecPoll, 80);
+    cecUi.timer = setInterval(cecPoll, 25);
     log("cec: started name=HDFR phys=" + cecUi.phys + " set=" + setr + " init=" + init +
-      " active=" + active + " last=" + cecUi.last);
+      " active=" + cecUi.active + " last=" + cecUi.last);
   }
 
   function cecStop() {
     if (cecUi.timer) { clearInterval(cecUi.timer); cecUi.timer = null; }
+    if (cecUi.physTimer) { clearTimeout(cecUi.physTimer); cecUi.physTimer = null; }
+    cecUi.pendingRoute = "";
     if (cecUi.started) { log("cec: poll stopped"); }
     cecUi.started = false;
     cecUi.ready = false;
+    cecUi.active = false;
   }
 
   function cecPoll() {
     if (!cecUi.ready || !p) { return; }
     var s;
     try { s = String(call("Ag_HDMI_getCECMs", [])); } catch (e) { return; }
-    if (!s || s === "-1" || s === cecUi.last || s.indexOf("throw:") === 0) { return; }
-    cecUi.last = s;
-    cecUi.frames++;
+    if (!s || s === "-1" || s.indexOf("throw:") === 0) { return; }
+    var now = Date.now();
+    var same = (s === cecUi.last);
+    if (same) {
+      // getCECMs does not clear its slot, so a repeated identical query (only
+      // 8F in practice) needs a time-based repeat window. Cap repeats so a
+      // stale 8F left in the slot doesn't make us chatter on the CEC bus.
+      if (!(s.toUpperCase() === "8F" && now - (cecUi.last8FAt || 0) >= 2000 &&
+            (cecUi.same8FReplies || 0) < 3)) { return; }
+    } else {
+      cecUi.last = s;
+      cecUi.same8FReplies = 0;
+      cecUi.frames++;
+      cecUi.recent.push({ t: now, s: s });
+      if (cecUi.recent.length > 24) { cecUi.recent.shift(); }
+    }
     var u = s.toUpperCase();
+    if ((u.length >= 6 && (u.slice(0, 2) === "80" || u.slice(0, 2) === "82")) || u === "8F") {
+      // Topology can reassign our physical address while running (amp input
+      // move/renegotiation); refresh before interpreting routing frames.
+      cecRefreshPhys();
+      u = s.toUpperCase();
+    }
+    if (u.length >= 10 && u.slice(0, 2) === "80") {
+      // Routing Change: 80 <oldPA> <newPA>. The amp reports its input switch
+      // here; claim Active Source when it lands on us, release when it leaves.
+      var oldPa = u.slice(2, 6), newPa = u.slice(6, 10);
+      log("cec: routing change " + oldPa + " -> " + newPa + " (active=" + cecUi.active + ")");
+      if (newPa === cecUi.phys) {
+        cecUi.active = true;
+        cecUi.otherPa = "";
+        log("cec: routed to us");
+        cecClaimActive("routing");
+        return;
+      }
+      if (cecUi.active || oldPa === cecUi.phys) {
+        cecUi.active = false;
+        cecUi.otherPa = newPa;
+        var rel = "skipped";
+        if (cecUi.phys) {
+          cecSendSimple("9D" + cecUi.phys, "inactive source", 3);
+        } else {
+          log("cec: routed away -> no phys, cannot send Inactive Source");
+        }
+        return;
+      }
+      if (!cecUi.phys) {
+        cecUi.pendingRoute = newPa;
+        log("cec: routing change " + oldPa + " -> " + newPa + " (phys unknown; pending)");
+        cecWaitPhys();
+        return;
+      }
+      cecUi.active = false;
+      return;
+    }
+    if (u.length >= 6 && u.slice(0, 2) === "82") {
+      // Active Source from another device (or TV 0000): stop considering
+      // ourselves the active source, but don't echo our own broadcast.
+      var asPa = u.slice(2, 6);
+      if (asPa !== cecUi.phys) {
+        if (cecUi.active || cecUi.otherPa !== asPa) {
+          log("cec: other active source " + asPa + (cecUi.active ? " (was " + cecUi.phys + ")" : ""));
+        }
+        cecUi.active = false;
+        cecUi.otherPa = asPa;
+      }
+      return;
+    }
+    if (u === "446D") {
+      // TV's User Control Power On Function: it has just woken / powered on.
+      // Only re-claim Active Source if the amp routing still selects us, so
+      // we don't steal the TV input from another device.
+      if (cecUi.active && cecUi.phys) {
+        log("cec: power on function -> active source");
+        cecClaimActive("power on");
+      } else {
+        log("cec: power on function ignored (not active)");
+      }
+      return;
+    }
+    if (u.length === 2 && u === "8F") {
+      // Give Device Power Status: the vendor CEC callback handles 46/8C/83 but
+      // ignores 8F. If the TV gets no Report Power Status it eventually treats
+      // the box as off and stops routing its remote keys. Answer "on" (0x90 00).
+      var pr = "skipped";
+      if (typeof p.Ag_HDMI_sendCECMs === "function") {
+        cecUi.powerReplies++;
+        if (!same) { cecUi.same8FReplies = 0; }
+        cecUi.last8FAt = now;
+        cecSendSimple("9000", "give power status", 2);
+        if (same) { cecUi.same8FReplies = (cecUi.same8FReplies || 0) + 1; }
+        return;
+      }
+      if (!same) { cecUi.same8FReplies = 0; }
+      cecUi.last8FAt = now;
+      log("cec: give power status -> no send API");
+      if (same) { cecUi.same8FReplies = (cecUi.same8FReplies || 0) + 1; }
+      return;
+    }
     if (u.length >= 4 && u.slice(0, 2) === "44") {
       var op = u.slice(2, 4);
       var k = CEC_KEYMAP[op];
