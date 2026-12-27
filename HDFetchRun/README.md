@@ -171,6 +171,8 @@ This project has been created using AI.
 The Recpump work is based on but is not a fork of the [PhoenixDVR](https://github.com/smd81734/PhoenixDVR) project. It's a great project and
 very popular, check it out if this doesn't suit your needs.
 
+And - wow - [Freetvbox](https://github.com/furey/freetvbox) is amazing! Why are you even messing with my project? :D
+
 ## Licence
 
 MIT — see [LICENSE](LICENSE). The vendor libraries you copy from the device remain the property of
