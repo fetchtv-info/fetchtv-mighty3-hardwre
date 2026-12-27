@@ -95,10 +95,12 @@ The M605T uses a different vendor ABI from the M616T, so the same `hdpump.c` com
 `-DHDFR_TARGET_M605T` and the daemon compiles with `-tags m605t` (3 tuners, two session slots).
 The build output goes to `build/m605t/` so both targets can coexist.
 
-Extra prerequisites:
+Prerequisites (remove libc6-dev-mipsel-cross, or build with -nostdinc and define explicit -isystem paths. I just uninstall it.):
 
 ```sh
-sudo apt-get install gcc-mipsel-linux-gnu binutils-mipsel-linux-gnu
+sudo apt-get install build-essential curl bzip2 gcc-mipsel-linux-gnu binutils-mipsel-linux-gnu linux-libc-dev-mipsel-cross linux-source
+sudo apt-get remove libc6-dev-mipsel-cross
+export KHDR=/usr/mipsel-linux-gnu/include
 ```
 
 Six runtime files from a working M605T go in `vendor/m605t/` (see `vendor/README.md`):
@@ -108,23 +110,47 @@ The C compiler also needs the box's uClibc 0.9.32 headers (the device image has 
 Generate a sysroot once from a uClibc 0.9.32 source tree and the MIPS kernel headers, for example:
 
 ```sh
-# in the uClibc 0.9.32 source tree: .config with
-#   TARGET_ARCH="mips", CONFIG_MIPS_ISA_MIPS32=y, ARCH_LITTLE_ENDIAN=y,
-#   UCLIBC_HAS_THREADS_NATIVE=y, UCLIBC_SUSV3_LEGACY=y,
-#   KERNEL_HEADERS="<mips linux headers>/include", CROSS_COMPILER_PREFIX="mipsel-linux-gnu-"
-make ARCH=mips oldconfig
+# in $HOME directory, download uClibc v0.9.32 and configure it
+mkdir -p ~/toolchains/mips-sysroot && cd ~/toolchains/mips-sysroot
+cd ~/toolchains/mips-sysroot
+curl -fLO https://www.uclibc.org/downloads/uClibc-0.9.32.tar.bz2
+tar xjf uClibc-0.9.32.tar.bz2 --strip-components=1
+```
+
+Set little-endian and some other stuff
+
+```sh
+make ARCH=mips defconfig
+sed -i \
+  -e 's/^CONFIG_MIPS_ISA_1=y/# CONFIG_MIPS_ISA_1 is not set/' \
+  -e 's/^# CONFIG_MIPS_ISA_MIPS32 is not set/CONFIG_MIPS_ISA_MIPS32=y/' \
+  -e 's/^ARCH_WANTS_BIG_ENDIAN=y/# ARCH_WANTS_BIG_ENDIAN is not set/' \
+  -e 's/^# ARCH_WANTS_LITTLE_ENDIAN is not set/ARCH_WANTS_LITTLE_ENDIAN=y/' \
+  -e "s|^KERNEL_HEADERS=.*|KERNEL_HEADERS=\"$KHDR\"|" \
+  -e 's/^# UCLIBC_HAS_THREADS_NATIVE is not set/UCLIBC_HAS_THREADS_NATIVE=y/' \
+  -e 's/^# UCLIBC_SUSV3_LEGACY is not set/UCLIBC_SUSV3_LEGACY=y/' \
+  -e 's|^CROSS_COMPILER_PREFIX=.*|CROSS_COMPILER_PREFIX="mipsel-linux-gnu-"|' \
+  .config
+
+yes '' | make ARCH=mips oldconfig
+```
+
+And then.. (KHDR probably in /usr/mipsel-linux-gnu/include - should be set above already):
+
+```sh
 make ARCH=mips headers
 make -C extra/scripts unifdef
 SYSROOT=$HOME/toolchains/mips-sysroot
 mkdir -p "$SYSROOT/usr/include"
 sh extra/scripts/install_headers.sh include "$SYSROOT/usr/include" .
-cp -a <mips linux headers>/include/{asm,asm-generic,linux} "$SYSROOT/usr/include/"
+cp -a $KHDR/{asm,asm-generic,linux} "$SYSROOT/usr/include/"
 ```
 
-Then:
+Then, change to HDFetchRun directory and build:
 
 ```sh
 SYSROOT=$HOME/toolchains/mips-sysroot python3 build.py --target m605t
+python3 tools/make_bundle.py  --target m605t
 ```
 
 The MIPS build links with the vendor uClibc, hard-float double-precision ABI (`-mfp32` on this
