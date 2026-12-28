@@ -149,6 +149,7 @@ type hdhr struct {
 	eit     *eitStore
 	recs    *recManager   // hdpump recordings + metadata
 	art     *artStore     // TVmaze artwork cache
+	weather *weatherStore // BOM public forecast XML cache
 	sched   *schedManager // guide schedules + series rules
 
 	mu       sync.Mutex
@@ -327,6 +328,7 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 	h.loadChannels()
 	h.eit = newEITStore(h, log, root)
 	h.art = newArtStore(h, root)
+	h.weather = newWeatherStore(h)
 	h.recs = newRecManager(h)
 	h.sched = newSchedManager(h, root)
 	// A box that has never played anything has no program numbers; learn them
@@ -492,6 +494,14 @@ func registerHdhr(mux *http.ServeMux, cmds *cmdQueue, log *Logger, cfgPath, root
 
 	mux.HandleFunc("/api/now", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"now": time.Now().Unix(), "items": h.nowGuide()})
+	})
+
+	mux.HandleFunc("/api/weather", func(w http.ResponseWriter, r *http.Request) {
+		if h.weather == nil {
+			writeJSON(w, weatherSnap{Enabled: false})
+			return
+		}
+		writeJSON(w, h.weather.Get(h.cfg().WeatherLocation))
 	})
 
 	h.registerIcon(mux)

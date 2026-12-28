@@ -19,7 +19,7 @@ const (
 )
 
 // runtime files a bundle must contain for install.sh to work.
-var updateRequired = []string{"hdfrd", "install.sh", "nxserver", "app.js", "index.html", "ui.css"}
+var updateRequired = []string{"hdfrd", "install.sh", "nxserver", "app.js", "index.html", "ui.css", "hls-1.2.0.min.js"}
 
 // hdpumpCommand launches the sidecar through the vendor glibc loader, the way
 // the gen3 image's own binaries are started.

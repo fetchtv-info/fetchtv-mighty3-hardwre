@@ -14,6 +14,17 @@
  */
 (function () {
   "use strict";
+  /* Report uncaught load/runtime errors to the daemon log; without this a
+     page that fails before its first poll is completely silent remotely. */
+  try {
+    window.onerror = function (msg, src, line, col) {
+      try {
+        var ex = new XMLHttpRequest();
+        ex.open("GET", "/api/log?msg=" + encodeURIComponent("page: js error " + msg + " @" + src + ":" + line + ":" + col), true);
+        ex.send();
+      } catch (e2) { }
+    };
+  } catch (e1) { }
 
   var K = {
     UP: 38, DOWN: 40, LEFT: 37, RIGHT: 39,
@@ -60,8 +71,10 @@
   var lastLcn = 0;   /* previous channel, for BACK swap */
   var gd = {
     rows: [], sel: 0, top: 0, start: 0, end: 0, focus: 0, base: 0,
-    min: 0, max: 0, seq: 0, timer: null, act: 0, note: "", err: "",
-    popRow: null, popProg: null, viewLcn: 0, pickView: false, badLogo: {}
+    min: 0, max: 0, seq: 0, timer: null, act: 0, note: "", err: "", guideErr: "",
+    popRow: null, popProg: null, viewLcn: 0, pickView: false, badLogo: {},
+    kind: "dvb", playlist: "", backMode: "live", viewKey: "", acts: [], label: "",
+    retry: 0, retryTimer: null
   };
   var recBodySig = "";
   var schedBodySig = "";
@@ -86,14 +99,35 @@
     active: false, starting: false, restoring: false, gen: 0, id: "", title: "", channel: "",
     path: "", lcn: 0, total: 0, pos: 0, mode: "playing", pausedAt: 0,
     seekTarget: null, seekTimer: null, tickTimer: null, snapPos: null, snapUntil: 0, endHits: 0,
-    lastReport: 0
+    lastReport: 0, seekMutePrev: null, seekPauseTimer: null
   };
+
+  function playerMuteSave() {
+    var prev = 0;
+    try { prev = num(call("Ag_audio_getMute", [])); } catch (e) { prev = 0; }
+    if (prev !== 0 && prev !== 1) { prev = 0; }
+    try { call("Ag_audio_setMute", [1]); } catch (e) { }
+    return prev;
+  }
+
+  function playerMuteRestore(prev) {
+    var v = (prev === 1) ? 1 : 0;
+    try { call("Ag_audio_setMute", [v]); } catch (e) { }
+  }
+
+  function pbSeekUnmute() {
+    if (pb.seekPauseTimer) { clearTimeout(pb.seekPauseTimer); pb.seekPauseTimer = null; }
+    if (pb.seekMutePrev !== null && pb.seekMutePrev !== undefined) {
+      playerMuteRestore(pb.seekMutePrev);
+      pb.seekMutePrev = null;
+    }
+  }
   var tuneSeq = 0;
   var liveRec = { at: 0, lcn: 0 }; /* double-tap REC while live -> series link */
   var infoUi = { open: false, view: 0, kind: "live", lcn: 0, seq: 0, data: null, timer: null,
     tick: null, pausedWas: false, loadedAt: 0, audioSel: -1, note: "",
     rec: null, streams: null, streamErr: "", playId: "",
-    iptvCh: null, iptvPlaylist: "" };
+    iptvCh: null, iptvPlaylist: "", iptvNow: null };
   var weakSig = { active: false, lcn: 0, name: "", strength: -1, quality: -1,
     threshold: 0 };
   var iptvUi = {
@@ -102,7 +136,7 @@
     sel: 0, top: 0, focus: "list", opt: 0, sort: "default", filter: "all", layout: "list",
     pollTimer: null,
     gen: 0, ch: null, hls: null, playing: false,
-    lcn: 0, nowTimer: null, retries: 0, scriptLoading: false, retryTimer: null, directFallback: false, paused: false, statusPoll: null, statusAlert: "",
+    lcn: 0, nowTimer: null, retries: 0, scriptLoading: false, retryTimer: null, directFallback: false, paused: false, statusPoll: null, statusAlert: "", status404s: 0,
     lastCt: -1, lastCtAt: 0, recoverTimer: null, tsStatus: null, tsDenied: "",
     favs: {}, hidden: {}, pop: null,
     resTimer: null, resArmed: false, resDone: false, resLast: ""
@@ -1161,6 +1195,7 @@
 
   function pbTogglePause() {
     if (!pb.active || pb.restoring) { return; }
+    pbSeekUnmute();
     /* A pending scrub is settled first: PLAY then means "play from here". */
     if (pb.seekTarget !== null) {
       if (pb.seekTimer) { clearTimeout(pb.seekTimer); pb.seekTimer = null; }
@@ -1196,6 +1231,13 @@
 
   function pbSeekBy(delta) {
     if (!pb.active || pb.restoring || pb.total <= 0) { return; }
+    if (pb.mode === "playing") {
+      var pr = call("Ag_localPlayer_File_Pause", []);
+      pb.mode = "paused";
+      pb.pausedAt = Math.floor(Date.now() / 1000);
+      pb.snapPos = pb.pos; pb.snapUntil = Date.now() + 1500;
+      log("play: seek pause r=" + pr + " pos=" + pb.pos + " total=" + pb.total);
+    }
     var base = (pb.seekTarget !== null) ? pb.seekTarget : pb.pos;
     var target = base + delta;
     if (target < 0) { target = 0; }
@@ -1203,7 +1245,7 @@
     pb.seekTarget = target;
     pbShowInfo();
     if (pb.seekTimer) { clearTimeout(pb.seekTimer); }
-    pb.seekTimer = setTimeout(pbSeekCommit, 1500);
+    pb.seekTimer = setTimeout(pbSeekCommit, 500);
     log("play: seek pending " + Math.round(target) + " (delta " + delta + ", mode " + pb.mode + ")");
   }
 
@@ -1212,22 +1254,38 @@
     var target = pb.seekTarget;
     if (target === null) { return; }
     pb.seekTarget = null;
+    pbSeekUnmute();
     var wasPaused = (pb.mode === "paused");
+    var mutePrev = playerMuteSave();
+    pb.seekMutePrev = mutePrev;
     var r = call("Ag_localPlayer_File_Seek", [Math.round(target * 1000)]);
     pb.pos = target;
     pb.snapPos = target; pb.snapUntil = Date.now() + 1500;
     pbReport(false);
     if (wasPaused) {
       pb.mode = "paused";
-      /* A seek resumes playback by itself: re-issue pause once it lands. */
-      setTimeout(function () {
+      /* A seek resumes playback by itself: re-issue pause once it lands,
+         keeping audio muted for that brief play. */
+      pb.seekPauseTimer = setTimeout(function () {
         if ((mode === "play" || mode === "pinfo") && pb.active && pb.mode === "paused") {
           call("Ag_localPlayer_File_Pause", []);
           pbShowInfo();
         }
+        pb.seekPauseTimer = null;
+        if (pb.seekMutePrev !== null && pb.seekMutePrev !== undefined) {
+          playerMuteRestore(pb.seekMutePrev);
+          pb.seekMutePrev = null;
+        }
       }, 400);
       pbShowInfo();
     } else {
+      pb.seekPauseTimer = setTimeout(function () {
+        pb.seekPauseTimer = null;
+        if (pb.seekMutePrev !== null && pb.seekMutePrev !== undefined) {
+          playerMuteRestore(pb.seekMutePrev);
+          pb.seekMutePrev = null;
+        }
+      }, 400);
       pbShowInfo();
     }
     log("play: seek " + Math.round(target) + " r=" + r + (wasPaused ? " re-pause" : ""));
@@ -1235,6 +1293,8 @@
 
   function finishPlayback(why, dest) {
     if (pb.restoring) { return; }
+    pbSeekUnmute();
+    microClose();
     var menuDest = (dest === "menu" || dest === true);
     var goDest = function () {
       if (dest === "menu" || dest === true) { openMenu(); }
@@ -2221,6 +2281,50 @@
     log("recs: show sel " + (r ? r.id : "?"));
   }
 
+  function showPage(dir) {
+    var n = recUi.showEps.length;
+    if (!n) { return; }
+    var page = 5;
+    var maxTop = Math.max(0, n - page);
+    var offset = recUi.showSel - recUi.showTop;
+    if (offset < 0) { offset = 0; }
+    if (offset >= page) { offset = page - 1; }
+    var ntop = Math.max(0, Math.min(maxTop, recUi.showTop + dir * page));
+    recUi.showTop = ntop;
+    recUi.showSel = Math.min(n - 1, ntop + offset);
+    renderRecs();
+  }
+
+  function recsPage(dir) {
+    var n = recUi.rows.length;
+    if (!n) { return; }
+    if (recUi.viewMode === "show") { showPage(dir); return; }
+    if (recUi.view === "grid") {
+      var cols = recsGridCols();
+      var visRows = 2;
+      var maxTopRow = Math.max(0, Math.ceil(n / cols) - visRows);
+      var topRow = Math.floor(recUi.top / cols);
+      var row = Math.floor(recUi.sel / cols);
+      var col = recUi.sel % cols;
+      var offRow = row - topRow;
+      var ntr = Math.max(0, Math.min(maxTopRow, topRow + dir * visRows));
+      recUi.top = ntr * cols;
+      recUi.sel = Math.min(n - 1, (ntr + offRow) * cols + col);
+      if (recUi.sel < recUi.top) { recUi.sel = recUi.top; }
+    } else {
+      var vis = 6;
+      var maxTop = Math.max(0, n - vis);
+      var off = recUi.sel - recUi.top;
+      if (off < 0) { off = 0; }
+      if (off >= vis) { off = vis - 1; }
+      var ntop = Math.max(0, Math.min(maxTop, recUi.top + dir * vis));
+      recUi.top = ntop;
+      recUi.sel = Math.min(n - 1, ntop + off);
+    }
+    recsKeepVisible();
+    renderRecs();
+  }
+
   function closeShowPage() {
     recUi.viewMode = "browse";
     recUi.focus = "list";
@@ -3118,6 +3222,35 @@
     return stop.concat([{ act: "cancel", label: "Cancel recording" }, { act: "close", label: "Close" }]);
   }
 
+  function schedPage(dir) {
+    var n = schedUi.rows.length;
+    if (!n) { return; }
+    if (schedUi.view === "grid") {
+      var cols = schedGridCols();
+      var visRows = 2;
+      var maxTopRow = Math.max(0, Math.ceil(n / cols) - visRows);
+      var topRow = Math.floor(schedUi.top / cols);
+      var row = Math.floor(schedUi.sel / cols);
+      var col = schedUi.sel % cols;
+      var offRow = row - topRow;
+      var ntr = Math.max(0, Math.min(maxTopRow, topRow + dir * visRows));
+      schedUi.top = ntr * cols;
+      schedUi.sel = Math.min(n - 1, (ntr + offRow) * cols + col);
+      if (schedUi.sel < schedUi.top) { schedUi.sel = schedUi.top; }
+    } else {
+      var vis = schedListVisible();
+      var maxTop = Math.max(0, n - vis);
+      var off = schedUi.sel - schedUi.top;
+      if (off < 0) { off = 0; }
+      if (off >= vis) { off = vis - 1; }
+      var ntop = Math.max(0, Math.min(maxTop, schedUi.top + dir * vis));
+      schedUi.top = ntop;
+      schedUi.sel = Math.min(n - 1, ntop + off);
+    }
+    schedKeepVisible();
+    renderScheduler();
+  }
+
   function openSchedDetail(row, from) {
     if (!row) { return; }
     schedUi.popKind = row.kind;
@@ -3318,25 +3451,42 @@
 
   function guideFetch() {
     var seq = ++gd.seq;
+    var isIptv = gd.kind === "iptv";
     var x = new XMLHttpRequest();
-    x.open("GET", "/api/guide/grid?start=" + gd.start + "&end=" + gd.end, true);
+    var url = "/api/guide/grid?start=" + gd.start + "&end=" + gd.end;
+    if (isIptv) { url += "&source=iptv&playlist=" + encodeURIComponent(gd.playlist); }
+    x.open("GET", url, true);
     x.timeout = 8000;
     x.onload = function () {
       if (seq !== gd.seq || mode !== "guide") { return; }
-      if (x.status !== 200) { guideLoadFailed("Guide unavailable"); return; }
+      if (x.status !== 200) { guideLoadFailed(isIptv ? "Guide unavailable" : "Guide unavailable"); return; }
       var d;
       try { d = JSON.parse(x.responseText); } catch (e) { guideLoadFailed("Guide unavailable"); return; }
       gd.rows = d.channels || [];
       gd.min = d.min || 0;
       gd.max = d.max || 0;
       gd.err = "";
-      if (!gd.rows.length) { guideLoadFailed("No guide data cached yet"); return; }
+      gd.guideErr = isIptv ? (d.guide_error || "") : "";
+      if (!gd.rows.length) {
+        guideLoadFailed(isIptv ? (d.guide_error ? ("No guide: " + d.guide_error) : "No channels in playlist") : "No guide data cached yet");
+        return;
+      }
+      if (isIptv && (d.loading || (d.epg_loading && !gd.guideErr)) && (gd.retry || 0) < 8) {
+        gd.retry = (gd.retry || 0) + 1;
+        if (gd.retryTimer) { clearTimeout(gd.retryTimer); }
+        gd.retryTimer = setTimeout(function () {
+          gd.retryTimer = null;
+          if (mode === "guide" && gd.kind === "iptv") { guideFetch(); }
+        }, 1500);
+      }
       if (gd.pickView) {
         gd.pickView = false;
         var hit = -1;
         for (var i = 0; i < gd.rows.length; i++) {
           var r = gd.rows[i];
-          if (r.lcn === gd.viewLcn || (r.lcns && r.lcns.indexOf(gd.viewLcn) >= 0)) { hit = i; break; }
+          if (isIptv) {
+            if (gd.viewKey && (r.key === gd.viewKey || r.channel_id === gd.viewKey)) { hit = i; break; }
+          } else if (r.lcn === gd.viewLcn || (r.lcns && r.lcns.indexOf(gd.viewLcn) >= 0)) { hit = i; break; }
         }
         if (hit >= 0) { gd.sel = hit; guideKeepVisible(); }
       }
@@ -3382,18 +3532,21 @@
 
   function guideBuildRow(ri, chosen, nowSec) {
     var row = gd.rows[ri];
+    var isIptv = row.kind === "iptv";
     var grow = el("div", "grow" + (ri === gd.sel ? " sel" : ""));
     var ch = el("div", "gchan");
     var ci = el("div", "gchinfo");
-    ci.appendChild(el("div", "gch-num", "CH " + row.lcn + (row.source === "eit" ? " (EIT)" : "")));
+    ci.appendChild(el("div", "gch-num", isIptv ? "IPTV" : ("CH " + row.lcn + (row.source === "eit" ? " (EIT)" : ""))));
     ci.appendChild(el("div", "gch-name", row.name || ""));
     ch.appendChild(ci);
-    if (!gd.badLogo[row.lcn] && row.source !== "eit") {
+    var logoKey = isIptv ? ("k:" + (row.key || row.channel_id || row.name)) : row.lcn;
+    var logoURL = isIptv ? (row.logo || "") : (row.source !== "eit" ? ("/api/channel-icon?lcn=" + encodeURIComponent(row.lcn)) : "");
+    if (logoURL && !gd.badLogo[logoKey]) {
       var logo = document.createElement("img");
       logo.className = "gch-logo";
       logo.alt = "";
-      logo.onerror = function () { gd.badLogo[row.lcn] = 1; this.style.display = "none"; };
-      logo.src = "/api/channel-icon?lcn=" + encodeURIComponent(row.lcn);
+      logo.onerror = function () { gd.badLogo[logoKey] = 1; this.style.display = "none"; };
+      logo.src = logoURL;
       ch.appendChild(logo);
     }
     grow.appendChild(ch);
@@ -3491,7 +3644,10 @@
   function renderGuide() {
     if (mode !== "guide") { return; }
     var nowSec = Math.floor(Date.now() / 1000);
-    $("g-range").textContent = localDateLabel(gd.start) + " \u00b7 " + localClock(gd.start) + " \u2013 " + localClock(gd.end);
+    var rangeLabel = localDateLabel(gd.start) + " \u00b7 " + localClock(gd.start) + " \u2013 " + localClock(gd.end);
+    if (gd.kind === "iptv" && gd.label) { rangeLabel += "  \u00b7  " + gd.label; }
+    if (gd.kind === "iptv" && gd.guideErr) { rangeLabel += "  \u00b7  guide unavailable"; }
+    $("g-range").textContent = rangeLabel;
     $("g-clock").textContent = localClock(nowSec);
 
     var ticks = $("g-ticks");
@@ -3529,6 +3685,9 @@
     weakHide();
     hideOsd(); hideMsg(); clearDigits();
     if (ts.mode === "paused") { hideTsOsd(); }
+    gd.kind = "dvb"; gd.playlist = ""; gd.backMode = "live"; gd.viewKey = ""; gd.label = "";
+    gd.guideErr = ""; gd.retry = 0; gd.acts = [];
+    if (gd.retryTimer) { clearTimeout(gd.retryTimer); gd.retryTimer = null; }
     gd.base = Math.floor(Date.now() / 1000 / G_STEP) * G_STEP - G_STEP;
     gd.start = gd.base;
     gd.end = gd.start + G_SPAN;
@@ -3555,11 +3714,70 @@
     guideFetch();
   }
 
+  function iptvGuideAvailable() {
+    var cur = iptvUi.current;
+    return !!(cur && cur.guide_url && iptvUi.channels && iptvUi.channels.length);
+  }
+
+  function iptvGuidePlaylistName(id) {
+    for (var i = 0; i < iptvUi.playlists.length; i++) {
+      if (iptvUi.playlists[i].id === id) { return iptvUi.playlists[i].name || ""; }
+    }
+    return "";
+  }
+
+  function openIptvGuide(playlistID, backMode) {
+    if (!playlistID) { return false; }
+    microClose();
+    hideOsd(); hideMsg(); clearDigits();
+    if (gd.retryTimer) { clearTimeout(gd.retryTimer); gd.retryTimer = null; }
+    gd.kind = "iptv"; gd.playlist = playlistID; gd.backMode = backMode || "iptv";
+    gd.label = iptvGuidePlaylistName(playlistID);
+    gd.base = Math.floor(Date.now() / 1000 / G_STEP) * G_STEP - G_STEP;
+    gd.start = gd.base;
+    gd.end = gd.start + G_SPAN;
+    gd.focus = Math.floor(Date.now() / 1000);
+    gd.rows = []; gd.sel = 0; gd.top = 0; gd.min = 0; gd.max = 0;
+    gd.rowEls = {}; gd.lastSel = null; gd.lastChosen = null;
+    gd.err = ""; gd.guideErr = ""; gd.retry = 0; gd.act = 0; gd.note = ""; gd.acts = [];
+    gd.popRow = null; gd.popProg = null;
+    gd.viewLcn = 0;
+    gd.viewKey = (mode === "iptvplay" && iptvUi.ch) ? (iptvUi.ch.key || iptvUi.ch.id) : "";
+    gd.pickView = !!gd.viewKey;
+    if (!gd.badLogo) { gd.badLogo = {}; }
+    mode = "guide";
+    $("guide").className = "";
+    $("gpop").className = "hidden";
+    $("g-range").textContent = "loading\u2026";
+    $("g-clock").textContent = localClock(Math.floor(Date.now() / 1000));
+    $("g-ticks").innerHTML = "";
+    $("g-body").innerHTML = "";
+    if (gd.timer) { clearInterval(gd.timer); }
+    gd.timer = setInterval(function () { if (mode === "guide") { guideTick(); } }, 10000);
+    log("guide: open iptv playlist=" + playlistID + " start=" + gd.start);
+    guideFetch();
+    return true;
+  }
+
+  function iptvOpenGuideIfAvailable(backMode) {
+    if (!iptvGuideAvailable()) { return false; }
+    return openIptvGuide(iptvUi.current.id, backMode || "iptv");
+  }
+
   function closeGuide(silent) {
     if (gd.timer) { clearInterval(gd.timer); gd.timer = null; }
+    if (gd.retryTimer) { clearTimeout(gd.retryTimer); gd.retryTimer = null; }
     $("guide").className = "hidden";
     $("gpop").className = "hidden";
     gd.popRow = null; gd.popProg = null;
+    var back = gd.backMode || "live";
+    gd.backMode = "live";
+    gd.kind = "dvb"; gd.playlist = ""; gd.viewKey = ""; gd.label = ""; gd.guideErr = "";
+    if (back === "iptv" || back === "iptvplay") {
+      mode = back;
+      log("guide: close");
+      return;
+    }
     mode = "live";
     if (!silent) {
       if (weakRestore()) { log("guide: close"); return; }
@@ -3657,9 +3875,15 @@
       aw.className = "gpart hidden";
       ai.removeAttribute("data-src");
     }
-    $("gp-meta").textContent = "CH " + row.lcn + (row.source === "eit" ? " (EIT)" : "") + " \u00b7 " + (row.name || "") +
-      "  \u00b7  " + localDateLabel(p.start) + "  \u00b7  " +
-      localClock(p.start) + " \u2013 " + localClock(p.stop);
+    if (row.kind === "iptv") {
+      $("gp-meta").textContent = "IPTV \u00b7 " + (row.name || "") +
+        "  \u00b7  " + localDateLabel(p.start) + "  \u00b7  " +
+        localClock(p.start) + " \u2013 " + localClock(p.stop);
+    } else {
+      $("gp-meta").textContent = "CH " + row.lcn + (row.source === "eit" ? " (EIT)" : "") + " \u00b7 " + (row.name || "") +
+        "  \u00b7  " + localDateLabel(p.start) + "  \u00b7  " +
+        localClock(p.start) + " \u2013 " + localClock(p.stop);
+    }
     $("gp-title").textContent = p.title || "";
     var det = $("gp-detail");
     det.innerHTML = "";
@@ -3670,7 +3894,13 @@
     if (p.in_library) { det.appendChild(el("span", "gp-lib", p.in_library)); }
     det.className = det.childNodes.length ? "gpdetail" : "gpdetail hidden";
     $("gp-desc").textContent = p.desc ? p.desc : "No description available.";
-    var acts = gd.recMatch ? ["View", "Stop Recording", "Record Series"] : ["View", "Record", "Record Series"];
+    if (row.kind === "iptv") {
+      gd.acts = ["Watch channel"];
+    } else {
+      gd.acts = gd.recMatch ? ["View", "Stop Recording", "Record Series"] : ["View", "Record", "Record Series"];
+    }
+    if (gd.act >= gd.acts.length) { gd.act = 0; }
+    var acts = gd.acts;
     var box = $("gp-actions");
     box.innerHTML = "";
     for (var i = 0; i < acts.length; i++) {
@@ -3712,7 +3942,7 @@
     var row = guideSelRow(), p = guideSelProg();
     if (!row || !p) { log("guide: no programme selected"); return; }
     gd.popRow = row; gd.popProg = p;
-    gd.recs = []; gd.recMatch = null;
+    gd.recs = []; gd.recMatch = null; gd.acts = [];
     /* Re-request the art every time the popup opens. The server answers with a
        generated placeholder until the background lookup finishes (no-store),
        so a popup opened during that gap used to keep the placeholder until
@@ -3723,8 +3953,13 @@
     mode = "gpop";
     $("gpop").className = "";
     renderProgPop();
-    fetchProgRecs(row, p);
-    log("guide: popup lcn=" + row.lcn + " title=" + p.title);
+    if (row.kind === "iptv") {
+      gd.recs = []; gd.recMatch = null;
+      renderProgPop();
+    } else {
+      fetchProgRecs(row, p);
+    }
+    log("guide: popup " + (row.kind === "iptv" ? ("iptv key=" + row.key) : ("lcn=" + row.lcn)) + " title=" + p.title);
   }
 
   function closeProgPop() {
@@ -3736,6 +3971,24 @@
   }
 
   function activateProgPop() {
+    var row0 = gd.popRow;
+    if (row0 && row0.kind === "iptv") {
+      if (gd.act !== 0) { return; }
+      var ch = null;
+      for (var ci = 0; ci < iptvUi.channels.length; ci++) {
+        var c = iptvUi.channels[ci];
+        if ((row0.channel_id && c.id === row0.channel_id) || (row0.key && c.key === row0.key)) { ch = c; break; }
+      }
+      closeGuide(true);
+      if (!ch) { toast("Channel no longer in playlist"); log("guide: iptv channel missing " + (row0.key || "")); return; }
+      if (mode === "iptvplay" && iptvUi.ch && (iptvUi.ch.id === ch.id || iptvUi.ch.key === ch.key)) {
+        log("guide: iptv view same channel " + ch.name);
+        return;
+      }
+      log("guide: watch iptv " + JSON.stringify(ch.name || "") + " id=" + ch.id);
+      iptvStart(ch);
+      return;
+    }
     if (gd.act === 0) {
       var row = gd.popRow;
       if (!row) { return; }
@@ -4633,6 +4886,9 @@
       var cN = actionRow("Network", netSummary(), openNetwork);
       ccol.appendChild(cD);
       acts.push(cD);
+      var cW = actionRow("Weather location", weatherLocationLabel(), openWeatherLocationPicker);
+      ccol.appendChild(cW);
+      acts.push(cW);
       if (src === "eit") {
         var e5 = (guide && guide.eit) || {};
         var cE = actionRow("Scan EIT now", e5.scanning ? "scanning..." : ((e5.programmes || 0) ? (e5.programmes + " programmes") : "not scanned yet"), scanEITNow);
@@ -5728,7 +5984,7 @@
   function iptvOptDefs() {
     return [
       { key: "sort", field: "iptv_sort", label: "Sort", color: "blue", vals: [["default", "Default"], ["alpha", "A-Z"]] },
-      { key: "layout", field: "iptv_view", label: "View", color: "green", vals: [["list", "List"], ["grid", "Grid"]] },
+      { key: "layout", field: "iptv_view", label: "View", color: "green", vals: [["list", "List"], ["grid", "Grid"], ["guide", "Guide"]] },
       { key: "filter", field: "iptv_filter", label: "Filter", color: "red", vals: [["all", "All"], ["720p", "720p"], ["1080p", "1080p"], ["favourites", "Favourites"], ["hidden", "Hidden"]] }
     ];
   }
@@ -6170,6 +6426,7 @@
       }
       cur.name = d.name || cur.name;
       cur.url = d.url || cur.url;
+      cur.guide_url = d.guide_url || "";
       cur.loading = !!d.loading;
       cur.error = d.error || "";
       iptvUi.channels = d.channels || [];
@@ -6203,7 +6460,8 @@
     iptvClearPoll();
     iptvUi.view = "channels";
     iptvUi.current = {
-      id: p.id, name: p.name, url: p.url, loading: !!p.loading, error: p.error || "",
+      id: p.id, name: p.name, url: p.url, guide_url: p.guide_url || "",
+      loading: !!p.loading, error: p.error || "",
       detailLoaded: false
     };
     iptvUi.channels = [];
@@ -6327,6 +6585,35 @@
     openIptvPop(row.ch);
   }
 
+  function iptvFetchNow(ch, cb) {
+    if (!ch || !ch.id || !cb) { return; }
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/iptv/now?id=" + encodeURIComponent(ch.id) + "&t=" + new Date().getTime(), true);
+    x.timeout = 4000;
+    x.onload = function () {
+      var p = null;
+      if (x.status === 200) {
+        try { var d = JSON.parse(x.responseText); p = (d && d.programme) || null; } catch (e) { p = null; }
+      }
+      cb(p);
+    };
+    x.onerror = x.ontimeout = function () { cb(null); };
+    x.send();
+  }
+
+  /* Compact programme label used by the IPTV channel popup, Info window,
+     channel picker and engineering panel: title plus episode code and
+     episode subtitle when the playlist EPG supplies them. */
+  function iptvProgFull(p) {
+    if (!p) { return ""; }
+    var t = p.title || "";
+    var bits = [];
+    if (p.episode) { bits.push(p.episode); }
+    if (p.subtitle) { bits.push(p.subtitle); }
+    if (!bits.length) { return t; }
+    return t ? (t + "  \u00b7  " + bits.join("  \u00b7  ")) : bits.join("  \u00b7  ");
+  }
+
   /* ---------- channel popup (reuses the guide's #gpop design) ------------ */
 
   function iptvPopActions(ch) {
@@ -6362,6 +6649,10 @@
     $("gp-title").textContent = ch.name || "Channel";
     var det = $("gp-detail");
     det.innerHTML = "";
+    if (pop.now && pop.now.title) {
+      det.appendChild(el("span", "gp-ep", "NOW  " + iptvProgFull(pop.now)));
+      det.appendChild(el("span", "gp-rating", localClock(pop.now.start) + " \u2013 " + localClock(pop.now.stop)));
+    }
     if (ch.quality) { det.appendChild(el("span", "gp-ep", ch.quality)); }
     if (ch.measured) { det.appendChild(el("span", "gp-rating", ch.measured.replace("x", "\u00d7"))); }
     if (ch.geo_blocked) { det.appendChild(el("span", "gp-rating", "GEO-BLOCKED")); }
@@ -6385,10 +6676,16 @@
   function openIptvPop(ch) {
     if (!ch) { return; }
     if (!ch.key) { iptvStart(ch); return; }
-    iptvUi.pop = { ch: ch, act: 0, note: "" };
+    iptvUi.pop = { ch: ch, act: 0, note: "", now: null };
     mode = "ipop";
     if ($("gpop")) { $("gpop").className = ""; }
     renderIptvPop();
+    var pop = iptvUi.pop;
+    iptvFetchNow(ch, function (prog) {
+      if (iptvUi.pop !== pop || mode !== "ipop") { return; }
+      pop.now = prog;
+      renderIptvPop();
+    });
     log("iptv: popup id=" + ch.id + " name=" + JSON.stringify(ch.name || ""));
   }
 
@@ -6496,6 +6793,17 @@
     for (var v = 0; v < d.vals.length; v++) {
       if (d.vals[v][0] === cur) { next = d.vals[(v + 1) % d.vals.length][0]; break; }
     }
+    if (d.key === "layout" && next === "guide") {
+      if (iptvGuideAvailable()) {
+        /* Guide is a view you open rather than a stored list/grid layout:
+           falling back to List on return keeps the View cycle reachable. */
+        iptvOptSet("layout", "list");
+        iptvOpenGuideIfAvailable("iptv");
+        log("iptv: option view=guide");
+        return;
+      }
+      next = "list";
+    }
     iptvOptSet(d.key, next);
   }
 
@@ -6568,9 +6876,75 @@
     if (b) { b.className = on ? "" : "hidden"; }
   }
 
+  var retryWin = { shown: false, timer: null, dueAt: 0, total: 0, lastSec: 0, msg: "" };
+
+  function iptvRetryTick() {
+    if (!retryWin.shown) { return; }
+    var countEl = $("iptv-retry-count"), fillEl = $("iptv-retry-fill");
+    if (retryWin.dueAt > 0) {
+      var rem = Math.max(0, retryWin.dueAt - Date.now());
+      if (countEl) { countEl.textContent = rem > 0 ? ("next retry in " + Math.ceil(rem / 1000) + "s") : "retrying\u2026"; }
+      if (fillEl) {
+        var pct = retryWin.total > 0 ? rem / (retryWin.total * 1000) : 0;
+        if (pct < 0) { pct = 0; }
+        if (pct > 1) { pct = 1; }
+        fillEl.style.width = (pct * 100).toFixed(1) + "%";
+      }
+    } else {
+      if (countEl) { countEl.textContent = "retrying\u2026"; }
+      if (fillEl) { fillEl.style.width = "100%"; }
+    }
+  }
+
+  function iptvRetryShow(msg, retryIn) {
+    var el = $("iptv-retry");
+    if (!el) { return; }
+    msg = msg || "Stream problem";
+    var msgEl = $("iptv-retry-msg");
+    if (msgEl) { msgEl.textContent = msg; }
+    var sec = Math.round(Number(retryIn) || 0);
+    if (sec > 0) {
+      if (!retryWin.shown || msg !== retryWin.msg || sec > retryWin.lastSec + 1 || !retryWin.dueAt) {
+        retryWin.total = sec;
+      }
+      retryWin.lastSec = sec;
+      retryWin.dueAt = Date.now() + sec * 1000;
+    } else {
+      retryWin.lastSec = 0;
+      retryWin.dueAt = 0;
+      retryWin.total = 0;
+    }
+    retryWin.msg = msg;
+    retryWin.shown = true;
+    el.className = "";
+    if (!retryWin.timer) { retryWin.timer = setInterval(iptvRetryTick, 250); }
+    iptvRetryTick();
+  }
+
+  function iptvRetryHide() {
+    var el = $("iptv-retry");
+    if (el) { el.className = "hidden"; }
+    retryWin.shown = false;
+    retryWin.dueAt = 0;
+    retryWin.total = 0;
+    retryWin.lastSec = 0;
+    retryWin.msg = "";
+    if (retryWin.timer) { clearInterval(retryWin.timer); retryWin.timer = null; }
+  }
+
+  function iptvRetryBaseMsg(st) {
+    if (!st) { return ""; }
+    var state = st.upstream ? String(st.upstream) : "ok";
+    if (state === "ok") { return st.stalled ? "Stream stalled" : ""; }
+    if (state === "rate_limited") { return "Stream rate limited"; }
+    if (st.upstream_http) { return "Stream problem (HTTP " + st.upstream_http + ")"; }
+    return "Stream connection problem";
+  }
+
   function iptvStopStatusPoll() {
     if (iptvUi.statusPoll) { clearTimeout(iptvUi.statusPoll); iptvUi.statusPoll = null; }
     iptvUi.statusAlert = "";
+    iptvRetryHide();
   }
 
   function iptvAutoResumed(ch) {
@@ -6732,6 +7106,7 @@
         if (x.status === 200) { try { st = JSON.parse(x.responseText); } catch (e) { } }
         if (st && st.ok) {
           iptvUi.tsDenied = "";
+          iptvUi.status404s = 0;
           iptvUi.tsStatus = st;
           var ringNow = iptvRingFill();
           if (iptvUi.paused && ringNow.max > 0 && iptvPlayheadOffset() >= ringNow.max - iptvPauseSafety()) {
@@ -6744,18 +7119,34 @@
             if (iptvUi.statusAlert !== key) {
               iptvUi.statusAlert = key;
               log("iptv: status alert " + msg);
-              toast("IPTV: " + msg);
             }
-          } else if (iptvUi.statusAlert) {
-            log("iptv: stream status normal");
-            iptvUi.statusAlert = "";
+            iptvRetryShow(iptvRetryBaseMsg(st), st.upstream_retry_in || 0);
+          } else {
+            if (iptvUi.statusAlert) {
+              log("iptv: stream status normal");
+              iptvUi.statusAlert = "";
+            }
+            if (retryWin.shown) { iptvRetryHide(); }
           }
           iptvNotePlayback(ch, st);
           if (iptvUi.paused) { iptvUpdatePauseBar(); }
         } else if (x.status === 404) {
-          iptvMarkTsUnavailable(ch.id);
+          /* The timeshift session is created asynchronously after the first
+             manifest request, so an immediate poll can briefly see 404.
+             Don't disable pause/seek and stop this poll for a one-off 404:
+             that used to silence 429 toasts and stall recovery for the whole
+             stream. Give it ~12 s before declaring timeshift unavailable. */
+          iptvUi.status404s = (iptvUi.status404s || 0) + 1;
+          if (iptvUi.status404s === 1) {
+            log("iptv: timeshift status 404 (session not ready); retrying");
+          }
+          if (iptvUi.status404s >= 10) {
+            iptvMarkTsUnavailable(ch.id);
+            return;
+          }
+          iptvUi.statusPoll = setTimeout(tick, 1200);
           return;
-        }
+        } else { iptvUi.status404s = 0; }
         iptvUi.statusPoll = setTimeout(tick, iptvUi.paused ? 1200 : 2000);
       };
       x.onerror = function () {
@@ -6959,7 +7350,30 @@
     iptvUi.resLast = "";
   }
 
-  var iptvCp = { items: [], idx: 0, timer: null };
+  var iptvCp = { items: [], idx: 0, timer: null, info: {} };
+
+  function iptvCpFetchInfo(ch) {
+    if (!ch || !ch.id) { return; }
+    var c = iptvCp.info[ch.id];
+    if (c && (c.pending || (Date.now() - c.at) < 30000)) { return; }
+    iptvCp.info[ch.id] = { at: Date.now(), pending: true, now: null, next: null };
+    var id = ch.id;
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/iptv/now?id=" + encodeURIComponent(id) + "&t=" + new Date().getTime(), true);
+    x.timeout = 4000;
+    x.onload = function () {
+      var nowP = null, nextP = null;
+      if (x.status === 200) {
+        try { var d = JSON.parse(x.responseText); nowP = (d && d.programme) || null; nextP = (d && d.next) || null; } catch (e) { nowP = null; nextP = null; }
+      }
+      iptvCp.info[id] = { at: Date.now(), now: nowP, next: nextP };
+      if (mode === "iptvchpick") { iptvCpRender(); }
+    };
+    x.onerror = x.ontimeout = function () {
+      iptvCp.info[id] = { at: Date.now(), now: null, next: null };
+    };
+    x.send();
+  }
 
   function iptvCpFill(prefix, ch) {
     var lcnEl = $(prefix + "-lcn"), nameEl = $(prefix + "-name"), progEl = $(prefix + "-prog"),
@@ -6968,7 +7382,7 @@
     lcnEl.textContent = "";
     nameEl.textContent = ch ? (ch.name || "") : "";
     progEl.textContent = "";
-    nextEl.textContent = "";
+    nextEl.innerHTML = "";
     fillEl.style.width = "0%";
     if (metaEl) {
       metaEl.textContent = "";
@@ -6976,6 +7390,26 @@
         if (iptvFav(ch)) { metaEl.appendChild(el("span", "cp-heart", "\u2665")); }
         if (ch.quality) { metaEl.appendChild(el("span", "cp-qual", ch.quality)); }
       }
+    }
+    if (!ch || !ch.id) { return; }
+    iptvCpFetchInfo(ch);
+    var info = iptvCp.info[ch.id];
+    if (!info || !info.now || !info.now.title) { return; }
+    var np = info.now, nx = info.next;
+    progEl.textContent = iptvProgFull(np);
+    if (nx && nx.title) {
+      var when = "Next at " + (nx.start ? localClock(nx.start) : "--:--") + ":";
+      var progOne = progEl.offsetHeight > 0 && progEl.offsetHeight <= (prefix === "cp-cur" ? 58 : 50);
+      if (progOne) {
+        nextEl.appendChild(el("span", "cp-next-when", when));
+        nextEl.appendChild(el("span", "cp-next-title", iptvProgFull(nx)));
+      } else {
+        nextEl.textContent = when + " " + iptvProgFull(nx);
+      }
+    }
+    if (np.stop > np.start) {
+      var pct = Math.max(0, Math.min(100, (Date.now() / 1000 - np.start) / (np.stop - np.start) * 100));
+      fillEl.style.width = pct.toFixed(1) + "%";
     }
   }
 
@@ -7065,11 +7499,18 @@
   }
 
   function iptvMicroActivate() {
+    var list = microItems();
     var sel = microUi.sel;
-    var labels = ["guide", "recs", "sched", "page", "menu"];
-    var dest = labels[sel] || "menu";
+    var it = list[sel] || list[list.length - 1];
+    if (it && it.id === "weather") { microClose(); openWeatherDetails(); return; }
+    var dests = { guide: "guide", recs: "recs", sched: "sched", iptv: "page", settings: "menu" };
+    var dest = (it && dests[it.id]) || "menu";
     microClose();
-    log("iptv micro: activate " + (MICRO_ITEMS[sel] ? MICRO_ITEMS[sel].label : dest));
+    if (dest === "guide" && iptvOpenGuideIfAvailable("iptvplay")) {
+      log("iptv micro: activate guide (playlist guide)");
+      return;
+    }
+    log("iptv micro: activate " + (it ? it.label : dest));
     iptvStop(true, dest);
   }
 
@@ -7166,7 +7607,8 @@
     }
     var delay = (code === 429 || code >= 500) ? Math.min(6000, 1500 * iptvUi.retries) : 1200;
     if (iptvUi.retries === 1 && (code === 429 || code >= 500)) {
-      toast("IPTV: " + msg + " - retrying");
+      log("iptv: retry window " + msg);
+      iptvRetryShow(msg, Math.ceil(delay / 1000));
     }
     iptvUi.retryTimer = setTimeout(function () {
       iptvUi.retryTimer = null;
@@ -7281,6 +7723,7 @@
       if (gen !== iptvUi.gen) { return; }
       if (iptvUi.retryTimer) { clearTimeout(iptvUi.retryTimer); iptvUi.retryTimer = null; }
       if (iptvUi.retries) { iptvUi.retries = 0; }
+      if (!iptvUi.statusAlert && retryWin.shown) { iptvRetryHide(); }
       if (iptvUi.paused) { iptvUpdatePauseBar(); }
     });
     hls.on(Hls.Events.MANIFEST_PARSED, function () {
@@ -7326,6 +7769,7 @@
     iptvUi.seekPending = null;
     iptvUi.tsStatus = null;
     iptvUi.tsDenied = "";
+    iptvUi.status404s = 0;
     iptvUi.lastCt = -1; iptvUi.lastCtAt = 0;
     iptvPauseBadge(false);
     iptvResetResTimer();
@@ -8155,6 +8599,38 @@
     return parts.length ? parts.join("  \u00b7  ") : "Live TV";
   }
 
+  function infoArtApply(box, img, baseCls) {
+    var w = img.naturalWidth || 0, h = img.naturalHeight || 0;
+    if (!w || !h) {
+      box.className = "ip-art hidden";
+      box.style.width = "";
+      return;
+    }
+    var cls = baseCls || "ip-art";
+    if (cls.indexOf("logo") >= 0) {
+      box.style.width = "";
+      box.className = cls;
+    } else {
+      var aspect = w / h;
+      var aw = Math.round(306 * aspect);
+      if (aw < 204) { aw = 204; }
+      if (aw > 620) { aw = 620; }
+      box.style.width = aw + "px";
+      box.className = cls + (aw > 214 ? " wide" : "");
+    }
+    if (box.parentNode) {
+      var pn = box.parentNode;
+      if (pn.className.indexOf("has-art") < 0) {
+        pn.className = (pn.className ? pn.className + " " : "") + "has-art";
+      }
+    }
+  }
+
+  function infoArtHide(box) {
+    box.className = "ip-art hidden";
+    box.style.width = "";
+  }
+
   function infoPanelRow(k, v, cls) {
     var r = el("div", "ip-row");
     r.appendChild(el("span", "ip-k", k));
@@ -8182,6 +8658,7 @@
     $("ip-clock").textContent = localClock(Math.floor(Date.now() / 1000));
     $("infop").className = infoUi.view ? "eng" : "";
     var body = $("ip-body");
+    body.className = "";
     body.innerHTML = "";
     var b = d ? (d.bridge || {}) : infoBridge();
     if (!d) {
@@ -8201,8 +8678,8 @@
       var nowSec = Math.floor(Date.now() / 1000);
       var ipArt = el("div", "ip-art hidden"), ipArtImg = document.createElement("img");
       ipArtImg.alt = "";
-      ipArtImg.onload = function () { ipArt.className = "ip-art"; };
-      ipArtImg.onerror = function () { ipArt.className = "ip-art hidden"; };
+      ipArtImg.onload = function () { infoArtApply(ipArt, ipArtImg, "ip-art"); };
+      ipArtImg.onerror = function () { infoArtHide(ipArt); };
       ipArt.appendChild(ipArtImg);
       var ipArtURL = artURLFor(d.title);
       if (ipArtURL) { ipArtImg.src = ipArtURL; }
@@ -8455,12 +8932,23 @@
     $("ip-clock").textContent = localClock(Math.floor(Date.now() / 1000));
     $("infop").className = infoUi.view ? "eng" : "";
     var body = $("ip-body");
+    body.className = "rec-info";
     body.innerHTML = "";
     var size = num(infoUi.rec && infoUi.rec.size ? infoUi.rec.size : 0);
     var sparts = playInfoStreamParts(infoUi.streams);
     var bitrate = playAvgBitrate(size, total);
 
     if (!infoUi.view) {
+      var ipArtURL = artURLFor(title);
+      if (ipArtURL) {
+        var ipArt = el("div", "ip-art hidden"), ipArtImg = document.createElement("img");
+        ipArtImg.alt = "";
+        ipArtImg.onload = function () { infoArtApply(ipArt, ipArtImg, "ip-art"); };
+        ipArtImg.onerror = function () { infoArtHide(ipArt); };
+        ipArtImg.src = ipArtURL;
+        ipArt.appendChild(ipArtImg);
+        body.appendChild(ipArt);
+      }
       body.appendChild(el("div", "ip-title", title));
       var m = el("div", "ip-meta");
       if (stT) {
@@ -8494,7 +8982,6 @@
         body.appendChild(bar);
       }
       body.appendChild(el("div", "ip-desc", r.desc || "No description saved for this recording."));
-      if (r.file) { body.appendChild(el("div", "ip-next", "File  " + r.file)); }
       var tech = [];
       if (sparts.length) { tech.push(sparts.join("  \u00b7  ")); }
       if (size) { tech.push(recSize(size)); }
@@ -8721,6 +9208,7 @@
     $("ip-clock").textContent = localClock(nowSec);
     $("infop").className = infoUi.view ? "eng" : "";
     var body = $("ip-body");
+    body.className = "";
     body.innerHTML = "";
 
     if (!infoUi.view) {
@@ -8729,15 +9217,18 @@
       var ipArtGen = "/api/artwork?show=" + encodeURIComponent(ch.name || "Internet TV") + "&gen=1";
       var artURL = ch.logo_cache || ch.logo || "";
       var artUsingLogo = !!artURL;
-      ipArtImg.onload = function () { ipArt.className = "ip-art" + (artUsingLogo ? " logo" : ""); };
+      ipArtImg.onload = function () {
+        if (artUsingLogo) { ipArt.style.width = ""; ipArt.className = "ip-art logo"; body.className = "has-art"; }
+        else { infoArtApply(ipArt, ipArtImg, "ip-art"); }
+      };
       ipArtImg.onerror = function () {
         if (artUsingLogo) {
           artUsingLogo = false;
-          ipArt.className = "ip-art hidden";
+          infoArtHide(ipArt);
           ipArtImg.src = ipArtGen;
           return;
         }
-        ipArt.className = "ip-art hidden";
+        infoArtHide(ipArt);
       };
       ipArtImg.src = artURL || ipArtGen;
       ipArt.appendChild(ipArtImg);
@@ -8759,6 +9250,13 @@
         }
       }
       body.appendChild(m);
+      if (infoUi.iptvNow && infoUi.iptvNow.title) {
+        var nrow = el("div", "ip-programme");
+        nrow.appendChild(el("b", "", "NOW  "));
+        nrow.appendChild(document.createTextNode(iptvProgFull(infoUi.iptvNow) + "  \u00b7  " +
+          localClock(infoUi.iptvNow.start) + " \u2013 " + localClock(infoUi.iptvNow.stop)));
+        body.appendChild(nrow);
+      }
       if (showRing) {
         var ring = iptvRingFill();
         var ringRow = el("div", "ip-bufrow");
@@ -8804,6 +9302,7 @@
     c1.appendChild(el("div", "ip-sec", "Stream"));
     c1.appendChild(infoPanelRow("Playlist", playlist || "\u2014", "green"));
     c1.appendChild(infoPanelRow("Channel", ch.name || "\u2014", "green"));
+    c1.appendChild(infoPanelRow("Programme", (infoUi.iptvNow && infoUi.iptvNow.title) ? (iptvProgFull(infoUi.iptvNow) + "  \u00b7  " + localClock(infoUi.iptvNow.start) + " \u2013 " + localClock(infoUi.iptvNow.stop)) : "\u2014", infoUi.iptvNow ? "green" : "dim"));
     c1.appendChild(infoPanelRow("Group", ch.group || "\u2014"));
     c1.appendChild(infoPanelRow("Quality", ch.quality || "unknown"));
     c1.appendChild(infoPanelRow("Type", iptvStreamKind(ch) === "HLS" ? "HLS via hls.js" : "Direct stream"));
@@ -8852,11 +9351,18 @@
     infoUi.note = "";
     infoUi.iptvCh = iptvUi.ch;
     infoUi.iptvPlaylist = (iptvUi.current && iptvUi.current.name) || "";
+    infoUi.iptvNow = null;
     infoUi.seq++;
     mode = "iptvinfo";
     iptvInfoBodyClass(true);
     $("infop").className = "";
     renderIptvInfo();
+    var chRef = iptvUi.ch;
+    iptvFetchNow(chRef, function (prog) {
+      if (infoUi.iptvCh !== chRef || mode !== "iptvinfo") { return; }
+      infoUi.iptvNow = prog;
+      renderIptvInfo();
+    });
     infoArmTimer();
     infoStartTick();
     log("iptvinfo: open id=" + iptvUi.ch.id + " name=" + JSON.stringify(iptvUi.ch.name || ""));
@@ -8881,7 +9387,7 @@
     /* All Info windows close after 5 s, Engineering after 10 s (0.9.73). */
     var ms = infoUi.view ? 10000 : 5000;
     infoUi.timer = setTimeout(function () {
-      if (mode === "info" || mode === "pinfo" || mode === "iptvinfo") { closeInfo(); }
+      if (mode === "info" || mode === "pinfo" || mode === "iptvinfo" || mode === "jfinfo") { closeInfo(); }
     }, ms);
     infoResetCountdown(ms);
   }
@@ -8889,7 +9395,11 @@
   function infoStartTick() {
     if (infoUi.tick) { clearInterval(infoUi.tick); }
     infoUi.tick = setInterval(function () {
-      if (mode !== "info" && mode !== "pinfo" && mode !== "iptvinfo") { return; }
+      if (mode !== "info" && mode !== "pinfo" && mode !== "iptvinfo" && mode !== "jfinfo") { return; }
+      if (mode === "jfinfo") {
+        updateJfInfo();
+        return;
+      }
       if (mode === "pinfo" && infoUi.kind === "play" && infoUi.view === 0 && $("ip-pb-fill")) {
         updatePlayInfo();
         return;
@@ -8947,6 +9457,7 @@
     if (mode === "info") { mode = "live"; }
     else if (mode === "pinfo") { mode = "play"; }
     else if (mode === "iptvinfo") { mode = "iptvplay"; }
+    else if (mode === "jfinfo") { mode = "jfplay"; }
     if (infoUi.kind === "play") { infoUi.rec = null; infoUi.streams = null; infoUi.streamErr = ""; }
     if (infoUi.kind === "iptv") { infoUi.iptvCh = null; infoUi.iptvPlaylist = ""; }
     if (infoUi.pausedWas && ts.mode === "paused") { hideTsOsd(); }
@@ -8982,6 +9493,7 @@
       return out;
     },
     cecCall: function (fn, args) { return call(fn, args); },
+    cecInject: function (hex) { return cecHandleUserControl(String(hex || "").toUpperCase()); },
     cec: function () {
       return { started: cecUi.started, ready: cecUi.ready, phys: cecUi.phys, last: cecUi.last,
         frames: cecUi.frames, keys: cecUi.keys, powerReplies: cecUi.powerReplies,
@@ -9039,7 +9551,7 @@
       var pls = [], chs = [];
       for (var i = 0; i < iptvUi.playlists.length; i++) {
         var p = iptvUi.playlists[i];
-        pls.push({ id: p.id, name: p.name, loading: p.loading ? 1 : 0, error: p.error || "", count: num(p.count), url: p.url || "" });
+        pls.push({ id: p.id, name: p.name, loading: p.loading ? 1 : 0, error: p.error || "", count: num(p.count), url: p.url || "", guide: p.guide_url || "" });
       }
       var rows = [];
       for (var ri = 0; ri < iptvUi.rows.length && ri < 8; ri++) {
@@ -9074,6 +9586,11 @@
         name: iptvUi.ch ? (iptvUi.ch.name || "") : "", ua: iptvUi.ch ? (iptvUi.ch.user_agent || "") : "",
         lcn: iptvUi.lcn, retries: iptvUi.retries,
         paused: !!iptvUi.paused, pauseEnabled: iptvPauseAvailable(iptvUi.ch),
+        retryWin: retryWin.shown ? {
+          msg: ($("iptv-retry-msg") || {}).textContent || "",
+          count: ($("iptv-retry-count") || {}).textContent || "",
+          fill: $("iptv-retry-fill") ? ($("iptv-retry-fill").style.width || "") : ""
+        } : null,
         resDone: iptvUi.resDone ? 1 : 0, resLast: iptvUi.resLast || ""
       };
     },
@@ -9089,12 +9606,26 @@
     },
     iptvBack: function () { if (mode === "iptv") { iptvBack(); } return mode; },
     iptvStop: function () { if (mode === "iptvplay" || mode === "iptvwait") { iptvStop(true, null); } return mode; },
+    jellyfin: function () {
+      var f = jfCurFrame(), list = jfCurrentList();
+      return { mode: mode, loaded: jfUi.loaded, error: f ? f.error : jfUi.error, sel: jfUi.sel, top: jfUi.top,
+        depth: jfUi.stack.length, frame: f ? { kind: f.kind || "items", title: f.title, types: f.types, recursive: f.recursive, parent: f.parentId, loading: f.loading, total: f.total || 0, n: f.items ? f.items.length : 0, seasons: f.seasons ? f.seasons.length : 0, episodes: f.episodes ? f.episodes.length : 0, audio: f.audio, audioTrack: f.audioTrack, seasonNames: f.seasons ? f.seasons.map(function (s) { return s.name; }) : [], detail: f.detail ? { name: f.detail.name, overview: f.detail.overview || "", image: f.detail.image || "", status: f.detail.series_status || "" } : null } : null,
+        libs: jfUi.libraries.map(function (x) { return { id: x.id, name: x.name, type: x.collection_type || "", image: x.image || "" }; }),
+        items: list.slice(0, 40).map(function (x) { return { id: x.id, name: x.name, type: x.type || "", image: x.image || "" }; }),
+        count: list.length,
+        focus: jfUi.focus, opt: jfUi.opt, btn: jfUi.btn, showFocus: jfUi.showFocus, sort: jfUi.sort, filter: jfUi.filter, series: jfUi.series, view: jfUi.view,
+        optsShown: $("jf-opts") ? $("jf-opts").className : "",
+        cells: document.querySelectorAll("#jf-body .rgcell").length,
+        rows: document.querySelectorAll("#jf-body .rrow").length,
+        shown: $("jf") ? $("jf").className : "",
+        play: { active: jfPlay.active, starting: jfPlay.starting, paused: jfPlay.paused, item: jfPlay.item ? jfPlay.item.name : "", cur: jfPlay.lastCur, total: jfPlay.total, seekTarget: jfPlay.seekTarget } };
+    },
     micro: function () {
       var sel = document.querySelector("#micro .miitem.sel");
       return {
         open: microUi.open, sel: microUi.sel, shown: $("micro") ? $("micro").className : "",
         selected: sel ? sel.textContent : "",
-        items: MICRO_ITEMS.map ? MICRO_ITEMS.map(function (x) { return x.label; }) : [],
+        items: microItems().map ? microItems().map(function (x) { return x.label; }) : [],
         date: $("micro-date") ? $("micro-date").textContent : "",
         time: $("micro-time") ? $("micro-time").textContent : "",
         tsMode: ts.mode, tsActive: ts.active
@@ -9103,9 +9634,12 @@
     guide: function () {
       var row = guideSelRow(), p = guideSelProg();
       return { mode: mode, row: gd.sel, n: gd.rows.length, top: gd.top,
+        kind: gd.kind, playlist: gd.playlist, guideErr: gd.guideErr || "",
+        rowKind: row ? (row.kind || "") : "", rowKey: row ? (row.key || "") : "",
+        acts: (gd.acts || []).slice(), act: gd.act,
         lcn: row ? row.lcn : 0, name: row ? row.name : "", source: row ? (row.source || "") : "", start: gd.start, focus: gd.focus,
         title: p ? p.title : "", pstart: p ? p.start : 0, pstop: p ? p.stop : 0,
-        act: gd.act, popTitle: gd.popProg ? gd.popProg.title : "", note: gd.note || "" };
+        popTitle: gd.popProg ? gd.popProg.title : "", note: gd.note || "" };
     },
     cp: function () {
       var it = cpItemAt(0);
@@ -9145,20 +9679,2676 @@
     lastKey = kc; lastKeyAt = now; lastKeyTs = ets;
     /* Held buttons auto-repeat keydown events; ignore those too. */
     if (e && e.repeat) { return; }
+    if (infoUi.open && (mode === "info" || mode === "pinfo" || mode === "iptvinfo" || mode === "jfinfo") &&
+        kc !== K.BACK && kc !== K.EXIT && kc !== K.DOWN) {
+      infoArmTimer();
+    }
     handle(kc);
     if (e && e.preventDefault) { e.preventDefault(); }
+  }
+
+  /* ---------- weather location picker (Setup, capitals only) ------------- */
+
+  var weatherLocChoices = ["Off", "Adelaide", "Brisbane", "Canberra", "Darwin", "Hobart", "Melbourne", "Perth", "Sydney"];
+  var weatherLocSel = 0;
+
+  function weatherLocationLabel() {
+    var l = String((daemon && daemon.weather_location) || "").trim();
+    return l || "off";
+  }
+
+  function openWeatherLocationPicker() {
+    mode = "weatherloc";
+    hideOsd();
+    var cur = String((daemon && daemon.weather_location) || "");
+    weatherLocSel = 0;
+    for (var i = 0; i < weatherLocChoices.length; i++) {
+      if (weatherLocChoices[i] === "Off" ? cur === "" : weatherLocChoices[i] === cur) { weatherLocSel = i; }
+    }
+    showModal("Weather location", "Australian capital cities \u00b7 custom IDs on the web admin Data Sources tab");
+    renderWeatherLocation();
+    menuEl.className = "";
+    log("weather location picker cur=" + JSON.stringify(cur));
+  }
+
+  function renderWeatherLocation() {
+    modalList.innerHTML = "";
+    var cur = String((daemon && daemon.weather_location) || "");
+    var matched = false;
+    for (var i = 0; i < weatherLocChoices.length; i++) {
+      var ch = weatherLocChoices[i];
+      var isCur = (ch === "Off") ? (cur === "") : (ch === cur);
+      if (isCur) { matched = true; }
+      modalList.appendChild(pickRow(ch === "Off" ? "Off" : ch, isCur, i === weatherLocSel));
+    }
+    if (cur && !matched) {
+      modalList.appendChild(el("div", "mnote", "currently custom: " + cur + " \u00b7 pick a capital to replace it"));
+    }
+  }
+
+  function pickWeatherLocation() {
+    var pick = weatherLocChoices[weatherLocSel];
+    var v = pick === "Off" ? "" : pick;
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/config?weather_location=" + encodeURIComponent(v), true);
+    x.onload = function () {
+      if (x.status === 200) {
+        var d = null;
+        try { d = JSON.parse(x.responseText); } catch (e) { }
+        daemon.weather_location = (d && typeof d.weather_location === "string") ? d.weather_location : v;
+        log("weather location -> " + (daemon.weather_location || "off"));
+        hideModal();
+        mode = "menu";
+        buildMenu();
+        weatherRefresh();
+      } else {
+        log("weather location change failed: " + x.status + " " + String(x.responseText || "").slice(0, 80));
+        toast("Weather location change failed");
+      }
+    };
+    x.onerror = x.ontimeout = function () { log("weather location request failed"); };
+    x.send();
+  }
+
+  /* ---------- weather summary (BOM public forecast XML) ------------------ */
+
+  var weather = { enabled: false };
+  var weatherUi = { prev: "live" };
+  var lastWeatherLoc = "";
+  var lastWeatherLocSet = false;
+
+  function weatherAvailable() { return !!(weather && weather.enabled && weather.summary); }
+
+  function weatherLine() {
+    var s = weather && weather.summary ? String(weather.summary) : "";
+    if (weather && weather.max_c) { s += " " + weather.max_c + "\u00b0C"; }
+    return s;
+  }
+
+  /* Simple original icons drawn inline, not BOM artwork. */
+  function weatherIconSVG(kind) {
+    var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" aria-hidden="true">';
+    var sun = '<circle cx="17" cy="17" r="7" fill="#ffd166"/><g stroke="#ffd166" stroke-width="3" stroke-linecap="round">' +
+      '<line x1="17" y1="4" x2="17" y2="8"/><line x1="17" y1="26" x2="17" y2="30"/>' +
+      '<line x1="4" y1="17" x2="8" y2="17"/><line x1="26" y1="17" x2="30" y2="17"/>' +
+      '<line x1="7.8" y1="7.8" x2="10.6" y2="10.6"/><line x1="23.4" y1="23.4" x2="26.2" y2="26.2"/>' +
+      '<line x1="26.2" y1="7.8" x2="23.4" y2="10.6"/><line x1="10.6" y1="23.4" x2="7.8" y2="26.2"/></g>';
+    var cloud = '<circle cx="16" cy="24" r="8" fill="#c9d6e2"/><circle cx="25" cy="20" r="10" fill="#c9d6e2"/>' +
+      '<circle cx="34" cy="25" r="7" fill="#c9d6e2"/><rect x="12" y="24" width="28" height="10" rx="5" fill="#c9d6e2"/>';
+    switch (kind) {
+      case "sunny": return s + sun + '</svg>';
+      case "partly": return s + sun + '<g transform="translate(5 7) scale(0.92)">' + cloud + '</g></svg>';
+      case "cloudy": return s + cloud + '</svg>';
+      case "showers": return s + cloud + '<g stroke="#5b9cf6" stroke-width="3" stroke-linecap="round">' +
+        '<line x1="17" y1="38" x2="15" y2="45"/><line x1="25" y1="38" x2="23" y2="45"/><line x1="33" y1="38" x2="31" y2="45"/></g></svg>';
+      case "rain": return s + cloud + '<g stroke="#5b9cf6" stroke-width="3" stroke-linecap="round">' +
+        '<line x1="16" y1="38" x2="14" y2="45"/><line x1="24" y1="38" x2="22" y2="45"/><line x1="32" y1="38" x2="30" y2="45"/><line x1="38" y1="38" x2="36" y2="45"/></g></svg>';
+      case "storm": return s + cloud + '<polygon points="26,35 19,44 25,44 22,48 32,40 26,40" fill="#ffd166"/></svg>';
+      case "snow": return s + cloud + '<g fill="#ffffff"><circle cx="16" cy="40" r="2.2"/><circle cx="25" cy="42" r="2.2"/>' +
+        '<circle cx="34" cy="40" r="2.2"/><circle cx="20" cy="46" r="2"/><circle cx="30" cy="46" r="2"/></g></svg>';
+      case "fog": return s + cloud + '<g stroke="#c9d6e2" stroke-width="3" stroke-linecap="round"><line x1="10" y1="39" x2="38" y2="39"/><line x1="14" y1="45" x2="34" y2="45"/></g></svg>';
+      case "haze": return s + sun + '<g stroke="#d9c7a5" stroke-width="3" stroke-linecap="round"><line x1="10" y1="36" x2="38" y2="36"/><line x1="14" y1="42" x2="34" y2="42"/></g></svg>';
+      case "wind": return s + '<g stroke="#c9d6e2" stroke-width="3" stroke-linecap="round" fill="none">' +
+        '<path d="M8 20h22a6 6 0 1 0-5-9"/><path d="M8 28h28a5 5 0 1 1-4 8"/><path d="M8 36h14a4 4 0 1 1-3 6"/></g></svg>';
+      default: return s + cloud + '</svg>';
+    }
+  }
+
+  function weatherPlaceTitle() {
+    return (weather && (weather.label || weather.area || weather.location)) || "Weather";
+  }
+
+  function weatherUpdatedLabel() {
+    var u = (weather && weather.updated) || "";
+    if (!u) { return ""; }
+    var d = new Date(u);
+    if (isNaN(d.getTime())) { return u; }
+    var days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    var mons = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    return days[d.getDay()] + " " + d.getDate() + " " + mons[d.getMonth()] + " " + p2(d.getHours()) + ":" + p2(d.getMinutes());
+  }
+
+  function microClamp() {
+    var n = microItems().length;
+    if (microUi.sel >= n) { microUi.sel = n - 1; }
+    if (microUi.sel < 0) { microUi.sel = 0; }
+  }
+
+  function weatherRender() {
+    var mi = $("mi-weather"), bar = $("mi-weather-bar");
+    if (!mi) { return; }
+    if (!weatherAvailable()) {
+      mi.className = "miitem miweather hidden";
+      mi.innerHTML = "";
+      if (bar) { bar.className = "mibar hidden"; }
+      microClamp();
+      return;
+    }
+    mi.className = "miitem miweather";
+    if (bar) { bar.className = "mibar"; }
+    mi.innerHTML = "";
+    mi.appendChild(el("span", "miwx-txt", weatherLine()));
+    var ico = el("span", "miwx-ico");
+    ico.innerHTML = weatherIconSVG(weather.icon || "partly");
+    mi.appendChild(ico);
+    microClamp();
+  }
+
+  function weatherRefresh() {
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/weather?t=" + new Date().getTime(), true);
+    x.timeout = 20000;
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4 || x.status !== 200) { return; }
+      try { weather = JSON.parse(x.responseText) || { enabled: false }; } catch (e) { return; }
+      weatherRender();
+      if (microUi.open) { microRefresh(); }
+    };
+    x.onerror = x.ontimeout = function () { };
+    x.send();
+  }
+
+  /* Placeholder detail sheet for the weather item: enough to confirm the
+     source and reading until a fuller forecast page is built. */
+  function openWeatherDetails() {
+    if (!weatherAvailable()) { toast("Weather unavailable"); return; }
+    weatherUi.prev = mode;
+    mode = "weather";
+    hideOsd();
+    var sub = weatherPlaceTitle();
+    if (weather.area && weather.label && weather.label !== weather.area) { sub += " \u00b7 " + weather.area; }
+    showModal("Weather", sub);
+    modalList.innerHTML = "";
+    var hdr = el("div", "mrow");
+    hdr.appendChild(el("div", "", weatherLine()));
+    var ico = el("span", "miwx-ico");
+    ico.style.width = "54px"; ico.style.height = "54px";
+    ico.innerHTML = weatherIconSVG(weather.icon || "partly");
+    hdr.appendChild(ico);
+    modalList.appendChild(hdr);
+    modalList.appendChild(el("div", "mnote", "Max " + (weather.max_c ? weather.max_c + "\u00b0C" : "\u2014") +
+      (weather.min_c ? "  \u00b7  Min " + weather.min_c + "\u00b0C" : "")));
+    modalList.appendChild(el("div", "mnote", "Location: " + weatherPlaceTitle() +
+      (weather.product_id ? "  \u00b7  " + weather.product_id : "") +
+      (weather.area ? " / " + weather.area : "")));
+    if (weather.updated) { modalList.appendChild(el("div", "mnote", "Issued: " + weatherUpdatedLabel())); }
+    modalList.appendChild(el("div", "mnote", "Source: Bureau of Meteorology public forecast XML \u00b7 personal use"));
+    menuEl.className = "hidden";
+    log("weather: details " + weather.location);
+  }
+
+  /* ---------- Jellyfin library grid (same tile design as Recordings) -------- */
+
+  var jfUi = { loaded: false, libraries: [], sel: 0, top: 0, error: "", timer: null, stack: [],
+    focus: "list", opt: 0, sort: "name", filter: "all", series: "any", view: "grid", randSalt: 0, btn: 0,
+    showFocus: "seasons", prefs: {}, optTouched: false };
+  var jfPlay = { active: false, starting: false, item: null, lcn: 0, paused: false, timer: null, ticks: 0, gen: 0, lastCur: 0, total: 0,
+    hls: false, token: "", hlsObj: null, _hlsLoading: false, seekTarget: null, seekTimer: null,
+    seekMutePrev: null, seekUnmuteTimer: null, seekHlsMutedPrev: null, seekSeq: 0 };
+
+  function jfTypeLabel(t) {
+    switch (String(t || "").toLowerCase()) {
+      case "movies": return "Movies";
+      case "tvshows": return "TV Shows";
+      case "boxsets": return "Collections";
+      case "music": return "Music";
+      case "musicvideos": return "Music Videos";
+      case "books": return "Books";
+      case "photos": return "Photos";
+      case "livetv": return "Live TV";
+      case "movie": return "Movie";
+      case "series": return "Series";
+      case "season": return "Season";
+      case "episode": return "Episode";
+      case "video": return "Video";
+      default: return "Mixed";
+    }
+  }
+
+  function jfInitials(name) {
+    var s = String(name || "").replace(/[^A-Za-z0-9 ]/g, " ").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
+    if (!s) { return "JF"; }
+    var parts = s.split(" ");
+    if (parts.length > 1) { return (parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase(); }
+    return s.slice(0, 2).toUpperCase();
+  }
+
+  var JF_ICON_PATHS = {
+    play: "M8 19V5l11 7z",
+    resume: "M6 18V6h2v12zm4 0l10-6l-10-6z",
+    check: "m9.55 18l-5.7-5.7l1.425-1.425L9.55 15.15l9.175-9.175L20.15 7.4z",
+    favorite: "m12 21l-1.45-1.3q-2.525-2.275-4.175-3.925T3.75 12.812T2.388 10.4T2 8.15Q2 5.8 3.575 4.225T7.5 2.65q1.3 0 2.475.55T12 4.75q.85-1 2.025-1.55t2.475-.55q2.35 0 3.925 1.575T22 8.15q0 1.15-.387 2.25t-1.363 2.412t-2.625 2.963T13.45 19.7z"
+  };
+
+  function jfIconSvg(name) {
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "1em");
+    svg.setAttribute("height", "1em");
+    svg.setAttribute("aria-hidden", "true");
+    var pth = document.createElementNS(ns, "path");
+    pth.setAttribute("fill", "currentColor");
+    pth.setAttribute("d", JF_ICON_PATHS[name] || JF_ICON_PATHS.play);
+    svg.appendChild(pth);
+    return svg;
+  }
+
+  function jfTickBadge(obj) {
+    if (obj && obj.played) { return el("span", "tickbadge", "✓"); }
+    return null;
+  }
+
+  function jfCoverBox(obj) {
+    var box = el("div", "rgcov");
+    function fallback() {
+      box.innerHTML = "";
+      box.appendChild(el("span", "rginit", jfInitials(obj && obj.name)));
+      var b = jfTickBadge(obj);
+      if (b) { box.appendChild(b); }
+    }
+    if (obj && obj.image) {
+      var im = document.createElement("img");
+      im.className = "art";
+      im.src = obj.image;
+      im.onerror = fallback;
+      box.appendChild(im);
+    } else {
+      box.appendChild(el("span", "rginit", jfInitials(obj && obj.name)));
+    }
+    var badge = jfTickBadge(obj);
+    if (badge) { box.appendChild(badge); }
+    return box;
+  }
+
+  function jfArtBox(obj, cls) {
+    var box = el("div", cls);
+    function fallback() {
+      box.innerHTML = "";
+      box.appendChild(el("span", "rginit", jfInitials(obj && obj.name)));
+      var b = jfTickBadge(obj);
+      if (b) { box.appendChild(b); }
+    }
+    if (obj && obj.image) {
+      var im = document.createElement("img");
+      im.src = obj.image;
+      im.onerror = fallback;
+      box.appendChild(im);
+    } else {
+      box.appendChild(el("span", "rginit", jfInitials(obj && obj.name)));
+    }
+    var badge = jfTickBadge(obj);
+    if (badge) { box.appendChild(badge); }
+    return box;
+  }
+
+  function jfFmtRuntime(ticks) {
+    var sec = Math.floor((num(ticks) || 0) / 10000000);
+    if (sec <= 0) { return ""; }
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    if (h > 0) { return h + ":" + p2(m) + ":" + p2(s); }
+    return m + ":" + p2(s);
+  }
+
+  function jfCurFrame() {
+    return jfUi.stack.length ? jfUi.stack[jfUi.stack.length - 1] : null;
+  }
+
+  function jfRawList() {
+    var f = jfUi.stack.length ? jfUi.stack[jfUi.stack.length - 1] : null;
+    return f ? (f.items || []) : jfUi.libraries;
+  }
+
+  var JF_PREF_DEFAULTS = { sort: "name", filter: "all", series: "any", view: "grid" };
+
+  function jfSetOptValues(p) {
+    var d = JF_PREF_DEFAULTS;
+    jfUi.sort = (p && validJfSort(p.sort)) ? p.sort : d.sort;
+    jfUi.filter = (p && validJfFilter(p.filter)) ? p.filter : d.filter;
+    jfUi.series = (p && validJfSeries(p.series)) ? p.series : d.series;
+    jfUi.view = (p && validJfView(p.view)) ? p.view : d.view;
+  }
+
+  function validJfSort(v) { return v === "latest" || v === "name" || v === "random"; }
+  function validJfFilter(v) { return v === "all" || v === "played" || v === "unplayed" || v === "favourite" || v === "continue"; }
+  function validJfSeries(v) { return v === "any" || v === "continuing" || v === "ended"; }
+  function validJfView(v) { return v === "grid" || v === "poster" || v === "list"; }
+
+  function jfApplyLibraryPrefs(parent, resetDefault) {
+    var p = jfUi.prefs && jfUi.prefs[parent];
+    if (p) { jfSetOptValues(p); }
+    else if (resetDefault) { jfSetOptValues(null); }
+  }
+
+  function jfSaveLibraryPrefs() {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "items") { return; }
+    var p = { sort: jfUi.sort, filter: jfUi.filter, series: jfUi.series, view: jfUi.view };
+    if (!jfUi.prefs) { jfUi.prefs = {}; }
+    jfUi.prefs[f.parentId] = p;
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/jellyfin/prefs", true);
+    x.setRequestHeader("Content-Type", "application/json");
+    x.timeout = 10000;
+    x.send(JSON.stringify({ parent: f.parentId, sort: p.sort, filter: p.filter, series: p.series, view: p.view }));
+  }
+
+  function fetchJellyfinPrefs() {
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/jellyfin/prefs?t=" + Date.now(), true);
+    x.timeout = 10000;
+    x.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { j = null; }
+      if (x.status === 200 && j && j.ok && j.prefs) {
+        jfUi.prefs = j.prefs;
+        var f = jfCurFrame();
+        if (f && f.kind === "items" && !jfUi.optTouched) {
+          jfApplyLibraryPrefs(f.parentId, false);
+          jfKeepVisible();
+          if (mode === "jf") { renderJf(); }
+        }
+      }
+    };
+    x.send();
+  }
+
+  function jfOptDefs() {
+    return [
+      { key: "sort", label: "Sort", color: "blue",
+        vals: [["latest", "Latest"], ["name", "Name"], ["random", "Random"]] },
+      { key: "filter", label: "Filter", color: "red",
+        vals: [["all", "All"], ["played", "Played"], ["unplayed", "Unplayed"], ["favourite", "Favourite"], ["continue", "Continue Watching"]] },
+      { key: "series", label: "Series", color: "yellow",
+        vals: [["any", "Any"], ["continuing", "Continuing"], ["ended", "Ended"]] },
+      { key: "view", label: "View", color: "green",
+        vals: [["grid", "Grid"], ["poster", "Poster Grid"], ["list", "List"]] }
+    ];
+  }
+
+  function jfHash(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = (h * 16777619) >>> 0;
+    }
+    return h >>> 0;
+  }
+
+  function jfFilterPass(it) {
+    var t = String(it.type || "").toLowerCase();
+    if (jfUi.filter === "played" && !it.played) { return false; }
+    if (jfUi.filter === "unplayed" && it.played) { return false; }
+    if (jfUi.filter === "favourite" && !it.favorite) { return false; }
+    if (jfUi.filter === "continue") {
+      var partial = (num(it.position_ticks) > 0 && !it.played) ||
+        (t === "series" && !it.played && num(it.played_percentage) > 0 && num(it.played_percentage) < 100);
+      if (!partial) { return false; }
+    }
+    if (jfUi.series !== "any" && t === "series") {
+      var ss = String(it.series_status || "").toLowerCase();
+      if (jfUi.series === "continuing" && ss !== "continuing") { return false; }
+      if (jfUi.series === "ended" && ss !== "ended") { return false; }
+    }
+    return true;
+  }
+
+  function jfCurrentList() {
+    if (!jfUi.stack.length) {
+      var libs = jfUi.libraries.slice();
+      libs.sort(function (a, b) {
+        var x = String(a.name || "").toLowerCase(), y = String(b.name || "").toLowerCase();
+        return x < y ? -1 : (x > y ? 1 : 0);
+      });
+      return libs;
+    }
+    var raw = jfRawList();
+    var out = [];
+    for (var i = 0; i < raw.length; i++) {
+      if (jfFilterPass(raw[i])) { out.push(raw[i]); }
+    }
+    if (jfUi.sort === "name") {
+      out.sort(function (a, b) {
+        var x = String(a.name || "").toLowerCase(), y = String(b.name || "").toLowerCase();
+        return x < y ? -1 : (x > y ? 1 : 0);
+      });
+    } else if (jfUi.sort === "latest") {
+      out.sort(function (a, b) {
+        var x = num(a.added) || 0, y = num(b.added) || 0;
+        if (x !== y) { return y - x; }
+        var an = String(a.name || "").toLowerCase(), bn = String(b.name || "").toLowerCase();
+        return an < bn ? -1 : (an > bn ? 1 : 0);
+      });
+    } else if (jfUi.sort === "random") {
+      out.sort(function (a, b) {
+        return jfHash(String(a.id || a.name || "") + ":" + jfUi.randSalt) -
+          jfHash(String(b.id || b.name || "") + ":" + jfUi.randSalt);
+      });
+    }
+    return out;
+  }
+
+  function jfCurrentCount() {
+    var f = jfCurFrame();
+    if (f) { return (f.total && f.total > (f.items ? f.items.length : 0)) ? f.total : (f.items ? f.items.length : 0); }
+    return jfUi.libraries.length;
+  }
+
+  function jfListView() {
+    return jfUi.stack.length > 0 && jfUi.view === "list";
+  }
+
+  function jfVisibleRows() {
+    if (jfListView()) { return 6; }
+    return jfUi.stack.length > 0 && jfUi.view === "poster" ? 2 : 3;
+  }
+
+  function jfGridCols() {
+    if (jfListView()) { return 1; }
+    var body = $("jf-body");
+    var wrap = document.querySelector("#jf-body .rgrid");
+    if (wrap && !wrap.querySelector(".rgcell") && wrap.clientWidth) {
+      var probe = el("div", "rgcell");
+      wrap.appendChild(probe);
+      var cw = probe.offsetWidth || 0;
+      wrap.removeChild(probe);
+      if (cw > 0) {
+        var cols = Math.floor((wrap.clientWidth + 12) / (cw + 12));
+        return cols > 0 ? cols : 6;
+      }
+    }
+    return gridColsFor(wrap || body, 6);
+  }
+
+  function jfKeepVisible() {
+    var n = jfCurrentList().length;
+    if (!n) { jfUi.sel = 0; jfUi.top = 0; return; }
+    if (jfUi.sel < 0) { jfUi.sel = 0; }
+    if (jfUi.sel >= n) { jfUi.sel = n - 1; }
+    if (jfListView()) {
+      if (jfUi.sel < jfUi.top) { jfUi.top = jfUi.sel; }
+      if (jfUi.sel >= jfUi.top + 6) { jfUi.top = jfUi.sel - 5; }
+      if (jfUi.top > n - 6) { jfUi.top = Math.max(0, n - 6); }
+      if (jfUi.top < 0) { jfUi.top = 0; }
+      return;
+    }
+    var cols = jfGridCols();
+    var rows = jfVisibleRows();
+    var row = Math.floor(jfUi.sel / cols);
+    var topRow = Math.floor(jfUi.top / cols);
+    if (row < topRow) { topRow = row; }
+    if (row >= topRow + rows) { topRow = row - rows + 1; }
+    var maxTop = Math.max(0, Math.ceil(n / cols) - rows);
+    if (topRow > maxTop) { topRow = maxTop; }
+    if (topRow < 0) { topRow = 0; }
+    jfUi.top = topRow * cols;
+  }
+
+  function jfItemMeta(it) {
+    var t = String(it.type || "").toLowerCase();
+    if (t === "episode") {
+      var s = "S" + p2(num(it.season_number) || 0) + "E" + p2(num(it.episode_number) || 0);
+      return it.series ? (s + " \u00b7 " + it.series) : s;
+    }
+    if (t === "season") {
+      return it.series || (it.year ? String(it.year) : "Season");
+    }
+    var parts = [];
+    if (it.year) { parts.push(String(it.year)); }
+    var rt = jfFmtRuntime(it.runtime_ticks);
+    if (rt) { parts.push(rt); }
+    if (t === "series") { parts.push("TV Series"); }
+    return parts.join(" \u00b7 ") || jfTypeLabel(it.type);
+  }
+
+  function renderJfGridCell(obj, sel, isItem) {
+    var cell = el("div", "rgcell" + (sel ? " sel" : ""));
+    cell.appendChild(jfCoverBox(obj));
+    cell.appendChild(el("div", "rgttl", obj.name || (isItem ? "Item" : "Library")));
+    if (isItem) {
+      cell.appendChild(el("div", "rgmeta", jfItemMeta(obj)));
+      cell.appendChild(el("div", "rgsub", String(obj.type || "Item").toUpperCase()));
+    } else {
+      cell.appendChild(el("div", "rgmeta", jfTypeLabel(obj.collection_type)));
+      cell.appendChild(el("div", "rgsub", "JELLYFIN LIBRARY"));
+    }
+    return cell;
+  }
+
+  function jfListCover(obj) {
+    var box = el("div", "rlogo");
+    function fallback() {
+      box.className = "rlogo noimg";
+      box.innerHTML = "";
+      box.appendChild(el("span", "rlogo-fb", jfInitials(obj && obj.name)));
+      var b = jfTickBadge(obj);
+      if (b) { box.appendChild(b); }
+    }
+    if (obj && obj.image) {
+      var im = document.createElement("img");
+      im.className = "art";
+      im.src = obj.image;
+      im.onerror = fallback;
+      box.appendChild(im);
+    } else {
+      fallback();
+      return box;
+    }
+    var badge = jfTickBadge(obj);
+    if (badge) { box.appendChild(badge); }
+    return box;
+  }
+
+  function renderJfListRow(it, sel) {
+    var row = el("div", "rrow" + (sel ? " sel" : ""));
+    var left = el("div", "rleft");
+    left.appendChild(jfListCover(it));
+    var c1 = el("div", "rcol1");
+    c1.appendChild(el("div", "rchan", jfTypeLabel(it.type)));
+    c1.appendChild(el("div", "rwhen", it.series || (it.year ? String(it.year) : "")));
+    if (it.played) {
+      c1.appendChild(el("div", "rwatch", "✓ WATCHED"));
+    } else if (it.favorite) {
+      c1.appendChild(el("div", "rwatch", "★ FAVOURITE"));
+    }
+    left.appendChild(c1);
+    row.appendChild(left);
+    var c2 = el("div", "rcol2");
+    c2.appendChild(el("div", "rttl", it.name || ""));
+    c2.appendChild(el("div", "repi", jfItemMeta(it)));
+    row.appendChild(c2);
+    return row;
+  }
+
+  function renderJfOpts() {
+    var box = $("jf-opts");
+    if (!box) { return; }
+    if (!jfOptionsEnabled() || jfUi.focus !== "opts") {
+      box.className = "ropts hidden";
+      box.innerHTML = "";
+      return;
+    }
+    box.className = "ropts";
+    box.innerHTML = "";
+    var defs = jfOptDefs();
+    for (var i = 0; i < defs.length; i++) {
+      var d = defs[i];
+      var wrap = el("div", "ropt" + (jfUi.opt === i ? " focus" : ""));
+      var lab = el("span", "olabel");
+      lab.appendChild(el("span", "odot " + d.color, "●"));
+      lab.appendChild(document.createTextNode(d.label));
+      wrap.appendChild(lab);
+      var curLabel = d.vals[0][1];
+      for (var v = 0; v < d.vals.length; v++) {
+        if (d.vals[v][0] === jfUi[d.key]) { curLabel = d.vals[v][1]; break; }
+      }
+      wrap.appendChild(el("span", "oval on", curLabel));
+      box.appendChild(wrap);
+    }
+  }
+
+  function jfOptSet(key, val) {
+    jfUi[key] = val;
+    jfUi.optTouched = true;
+    if (key === "sort" && val === "random") { jfUi.randSalt++; }
+    jfUi.sel = 0; jfUi.top = 0;
+    log("jf: option " + key + "=" + val);
+    jfSaveLibraryPrefs();
+    renderJf();
+  }
+
+  function jfOptCycle() {
+    var defs = jfOptDefs();
+    var d = defs[jfUi.opt];
+    if (!d) { return; }
+    var cur = jfUi[d.key], next = d.vals[0][0];
+    for (var i = 0; i < d.vals.length; i++) {
+      if (d.vals[i][0] === cur) { next = d.vals[(i + 1) % d.vals.length][0]; break; }
+    }
+    jfOptSet(d.key, next);
+  }
+
+  function jfOptMove(dir) {
+    var n = jfOptDefs().length;
+    jfUi.opt = (jfUi.opt + dir + n) % n;
+    renderJf();
+  }
+
+  function renderJfFoot() {
+    var f = $("jf-foot");
+    if (!f) { return; }
+    var fr = jfCurFrame();
+    if (fr && fr.kind === "movie") {
+      f.textContent = "up/down: audio · left/right: button · OK: select · back: up";
+    } else if (fr && fr.kind === "show") {
+      if (fr.nextup) {
+        f.textContent = jfUi.showFocus === "next"
+          ? "left/right: button · OK: select · down: seasons · back: seasons"
+          : "up: next up · left/right: season · OK: episodes · back: up";
+      } else {
+        f.textContent = "left/right: season · OK: episodes · back: up";
+      }
+    } else if (fr && fr.kind === "episodes") {
+      f.textContent = "up/down: episode · left/right: button · OK: select · back: up";
+    } else if (jfUi.focus === "opts") {
+      f.textContent = "up/down: option · OK: change · right/back: grid";
+    } else if (jfUi.stack.length) {
+      if (fr && fr.error) { f.textContent = "back: up"; }
+      else if (jfListView()) { f.textContent = "up/down: move · left: options · OK: play/open · back: up"; }
+      else { f.textContent = "arrows: move · left at edge: options · OK: play/open · back: up"; }
+    } else {
+      f.textContent = jfUi.error ? "back: close" : "arrows: move · OK: open · back: close";
+    }
+  }
+
+  function renderJf() {
+    if (mode !== "jf") { return; }
+    $("jf-brand").textContent = "Jellyfin";
+    var frame = jfCurFrame();
+    var list = jfCurrentList();
+    var rawCount = frame ? (frame.items ? frame.items.length : 0) : jfUi.libraries.length;
+    if (frame) {
+      if (frame.kind === "movie") {
+        $("jf-sub").textContent = frame.title +
+          ((frame.loading && !frame.detail) ? " · loading…" : (frame.error && !frame.detail ? " · unavailable" : ""));
+      } else if (frame.kind === "show") {
+        $("jf-sub").textContent = frame.title +
+          ((frame.loading && !frame.detail) ? " · loading…" : (frame.error ? " · unavailable" : ""));
+      } else if (frame.kind === "episodes") {
+        var epPre = frame.seriesTitle ? frame.seriesTitle + " · " : "";
+        if (frame.loading && !(frame.episodes && frame.episodes.length)) {
+          $("jf-sub").textContent = epPre + frame.title + " · loading…";
+        } else if (frame.error) {
+          $("jf-sub").textContent = epPre + frame.title + " · unavailable";
+        } else {
+          var en = frame.episodes ? frame.episodes.length : 0;
+          $("jf-sub").textContent = epPre + frame.title + " · " + en + " episode" + (en === 1 ? "" : "s");
+        }
+      } else if (frame.loading && !rawCount) { $("jf-sub").textContent = frame.title + " · loading…"; }
+      else if (frame.error) { $("jf-sub").textContent = frame.title + " · unavailable"; }
+      else {
+        var cnt = jfCurrentCount();
+        if (list.length !== cnt) {
+          $("jf-sub").textContent = frame.title + " · " + list.length + " of " + cnt + " items";
+        } else {
+          $("jf-sub").textContent = frame.title + " · " + cnt + " item" + (cnt === 1 ? "" : "s");
+        }
+      }
+    } else if (jfUi.error) {
+      $("jf-sub").textContent = "unavailable";
+    } else if (!jfUi.loaded) {
+      $("jf-sub").textContent = "loading…";
+    } else {
+      $("jf-sub").textContent = jfUi.libraries.length + " librar" + (jfUi.libraries.length === 1 ? "y" : "ies");
+    }
+    $("jf-clock").textContent = localClock(Math.floor(Date.now() / 1000));
+    renderJfOpts();
+    var body = $("jf-body");
+    body.innerHTML = "";
+    if (!jfUi.loaded) { renderJfFoot(); return; }
+    if (frame && frame.kind === "movie") {
+      renderJfMovie(frame, body);
+      renderJfFoot();
+      return;
+    }
+    if (frame && frame.kind === "show") {
+      renderJfShow(frame, body);
+      renderJfFoot();
+      return;
+    }
+    if (frame && frame.kind === "episodes") {
+      renderJfEpisodes(frame, body);
+      renderJfFoot();
+      return;
+    }
+    if (frame) {
+      if (frame.loading && !(frame.items && frame.items.length)) {
+        body.appendChild(el("div", "rempty", "Loading…"));
+        renderJfFoot();
+        return;
+      }
+      if (frame.error) {
+        body.appendChild(el("div", "rempty", frame.error));
+        renderJfFoot();
+        return;
+      }
+      if (!list.length) {
+        body.appendChild(el("div", "rempty", rawCount ? "No items match these options" : "This view is empty"));
+        renderJfFoot();
+        return;
+      }
+    } else {
+      if (jfUi.error) {
+        body.appendChild(el("div", "rempty", jfUi.error));
+        renderJfFoot();
+        return;
+      }
+      if (!jfUi.libraries.length) {
+        body.appendChild(el("div", "rempty", "No Jellyfin libraries found"));
+        renderJfFoot();
+        return;
+      }
+    }
+    var isItem = !!frame;
+    if (isItem && jfUi.view === "list") {
+      var endL = Math.min(list.length, jfUi.top + 6);
+      for (var li = jfUi.top; li < endL; li++) {
+        body.appendChild(renderJfListRow(list[li], li === jfUi.sel));
+      }
+    } else {
+      var wrap = el("div", "rgrid" + (isItem && jfUi.view === "poster" ? " poster" : ""));
+      body.appendChild(wrap);
+      var rows = jfVisibleRows();
+      var end = Math.min(list.length, jfUi.top + rows * jfGridCols());
+      for (var i = jfUi.top; i < end; i++) {
+        wrap.appendChild(renderJfGridCell(list[i], i === jfUi.sel, isItem));
+      }
+    }
+    renderJfFoot();
+  }
+
+  function fetchJellyfinLibraries() {
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/jellyfin/libraries?t=" + Date.now(), true);
+    x.timeout = 12000;
+    x.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { j = null; }
+      if (x.status === 200 && j && j.ok && j.libraries) {
+        jfUi.libraries = j.libraries;
+        jfUi.error = "";
+      } else {
+        jfUi.libraries = [];
+        jfUi.error = (x.status === 503 ? "Jellyfin is not configured" : "Jellyfin unavailable");
+      }
+      jfUi.loaded = true;
+      if (!jfUi.stack.length) { jfKeepVisible(); }
+      if (mode === "jf") { renderJf(); }
+    };
+    x.onerror = function () {
+      jfUi.libraries = [];
+      jfUi.error = "Jellyfin unavailable";
+      jfUi.loaded = true;
+      if (mode === "jf" && !jfUi.stack.length) { renderJf(); }
+    };
+    x.ontimeout = x.onerror;
+    x.send();
+  }
+
+  function jfFetchFrame(frame) {
+    frame.loading = true;
+    frame.error = "";
+    if (mode === "jf") { renderJf(); }
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/jellyfin/items?parent=" + encodeURIComponent(frame.parentId) +
+      "&types=" + encodeURIComponent(frame.types) +
+      "&recursive=" + (frame.recursive ? "1" : "0") + "&t=" + Date.now(), true);
+    x.timeout = 20000;
+    x.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { j = null; }
+      frame.loading = false;
+      if (x.status === 200 && j && j.ok && j.items) {
+        frame.items = j.items;
+        frame.total = j.total || j.items.length;
+        frame.error = "";
+      } else {
+        frame.items = [];
+        frame.error = (x.status === 503 ? "Jellyfin is not configured" : "Jellyfin unavailable");
+      }
+      if (mode === "jf" && jfCurFrame() === frame) { jfKeepVisible(); renderJf(); }
+    };
+    x.onerror = function () {
+      frame.loading = false;
+      frame.items = [];
+      frame.error = "Jellyfin unavailable";
+      if (mode === "jf" && jfCurFrame() === frame) { renderJf(); }
+    };
+    x.ontimeout = x.onerror;
+    x.send();
+  }
+
+  function jfDuration(ticks) {
+    var sec = Math.round((num(ticks) || 0) / 10000000);
+    if (sec <= 0) { return ""; }
+    var h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+    if (m === 60) { h++; m = 0; }
+    if (h > 0) { return h + "h " + m + "m"; }
+    return m + " min";
+  }
+
+  function jfOptionsEnabled() {
+    var f = jfCurFrame();
+    return !!(jfUi.stack.length && f && (f.kind === "items" || !f.kind));
+  }
+
+  function jfShowKeepVisible(frame) {
+    var n = (frame && frame.seasons ? frame.seasons.length : 0);
+    if (!n) { jfUi.sel = 0; jfUi.top = 0; return; }
+    if (jfUi.sel < 0) { jfUi.sel = 0; }
+    if (jfUi.sel >= n) { jfUi.sel = n - 1; }
+    var cols = 5;
+    if (jfUi.sel < jfUi.top) { jfUi.top = jfUi.sel; }
+    if (jfUi.sel >= jfUi.top + cols) { jfUi.top = jfUi.sel - cols + 1; }
+    var maxTop = Math.max(0, n - cols);
+    if (jfUi.top > maxTop) { jfUi.top = maxTop; }
+    if (jfUi.top < 0) { jfUi.top = 0; }
+  }
+
+  function jfEpKeepVisible(frame) {
+    var n = (frame && frame.episodes ? frame.episodes.length : 0);
+    if (!n) { jfUi.sel = 0; jfUi.top = 0; return; }
+    if (jfUi.sel < 0) { jfUi.sel = 0; }
+    if (jfUi.sel >= n) { jfUi.sel = n - 1; }
+    var rows = 5;
+    if (jfUi.sel < jfUi.top) { jfUi.top = jfUi.sel; }
+    if (jfUi.sel >= jfUi.top + rows) { jfUi.top = jfUi.sel - rows + 1; }
+    var maxTop = Math.max(0, n - rows);
+    if (jfUi.top > maxTop) { jfUi.top = maxTop; }
+    if (jfUi.top < 0) { jfUi.top = 0; }
+  }
+
+  function jfFetchShow(frame) {
+    frame.loading = true;
+    frame.error = "";
+    if (mode === "jf" && jfCurFrame() === frame) { renderJf(); }
+    var res = { detail: null, seasons: null, nextup: null, err: "" };
+    var left = 3;
+    function check() {
+      if (--left > 0) { return; }
+      frame.loading = false;
+      if (res.err) {
+        frame.error = res.err;
+      } else {
+        frame.detail = res.detail;
+        frame.seasons = res.seasons || [];
+        var oldNextId = frame.nextup ? frame.nextup.id : "";
+        frame.nextup = res.nextup || null;
+        if (frame.nextup && frame.nextup.id !== oldNextId) { jfUi.btn = 0; }
+        if (!frame.nextup) { jfUi.showFocus = "seasons"; }
+      }
+      if (mode === "jf" && jfCurFrame() === frame) { renderJf(); }
+    }
+    var x1 = new XMLHttpRequest();
+    x1.open("GET", "/api/jellyfin/item?id=" + encodeURIComponent(frame.parentId) + "&t=" + Date.now(), true);
+    x1.timeout = 15000;
+    x1.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x1.responseText); } catch (e) { j = null; }
+      if (x1.status === 200 && j && j.ok && j.item) { res.detail = j.item; }
+      else if (!res.err) { res.err = "Jellyfin unavailable"; }
+      check();
+    };
+    x1.onerror = function () { if (!res.err) { res.err = "Jellyfin unavailable"; } check(); };
+    x1.ontimeout = x1.onerror;
+    x1.send();
+    var x2 = new XMLHttpRequest();
+    x2.open("GET", "/api/jellyfin/items?parent=" + encodeURIComponent(frame.parentId) +
+      "&types=Season&recursive=0&t=" + Date.now(), true);
+    x2.timeout = 15000;
+    x2.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x2.responseText); } catch (e) { j = null; }
+      if (x2.status === 200 && j && j.ok && j.items) { res.seasons = j.items; }
+      else if (!res.err) { res.err = "Jellyfin unavailable"; }
+      check();
+    };
+    x2.onerror = function () { if (!res.err) { res.err = "Jellyfin unavailable"; } check(); };
+    x2.ontimeout = x2.onerror;
+    x2.send();
+    var x3 = new XMLHttpRequest();
+    x3.open("GET", "/api/jellyfin/nextup?series=" + encodeURIComponent(frame.parentId) + "&t=" + Date.now(), true);
+    x3.timeout = 15000;
+    x3.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x3.responseText); } catch (e) { j = null; }
+      if (x3.status === 200 && j && j.ok && j.item) { res.nextup = j.item; }
+      check();
+    };
+    x3.onerror = function () { check(); };
+    x3.ontimeout = x3.onerror;
+    x3.send();
+  }
+
+  function jfOpenShow(series) {
+    var cur = jfCurFrame();
+    if (cur) { cur.sel = jfUi.sel; cur.top = jfUi.top; }
+    else { jfUi.libSel = jfUi.sel; jfUi.libTop = jfUi.top; }
+    var frame = { kind: "show", parentId: series.id, series: series, title: series.name,
+      detail: null, seasons: null, nextup: null, loading: true, error: "", sel: 0, top: 0 };
+    jfUi.stack.push(frame);
+    jfUi.sel = 0; jfUi.top = 0; jfUi.focus = "list"; jfUi.showFocus = "seasons";
+    log("jf: show " + series.name + " id=" + series.id);
+    jfFetchShow(frame);
+  }
+
+  function jfFetchEpisodes(frame) {
+    frame.loading = true;
+    frame.error = "";
+    if (mode === "jf" && jfCurFrame() === frame) { renderJf(); }
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/jellyfin/items?parent=" + encodeURIComponent(frame.parentId) +
+      "&types=Episode&recursive=0&t=" + Date.now(), true);
+    x.timeout = 15000;
+    x.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { j = null; }
+      frame.loading = false;
+      if (x.status === 200 && j && j.ok && j.items) {
+        frame.episodes = j.items;
+        frame.total = j.total || j.items.length;
+        frame.error = "";
+      } else {
+        frame.episodes = [];
+        frame.error = (x.status === 503 ? "Jellyfin is not configured" : "Jellyfin unavailable");
+      }
+      if (mode === "jf" && jfCurFrame() === frame) { renderJf(); }
+    };
+    x.onerror = function () {
+      frame.loading = false;
+      frame.episodes = [];
+      frame.error = "Jellyfin unavailable";
+      if (mode === "jf" && jfCurFrame() === frame) { renderJf(); }
+    };
+    x.ontimeout = x.onerror;
+    x.send();
+  }
+
+  function jfOpenEpisodes(season, showFrame) {
+    if (showFrame) { showFrame.sel = jfUi.sel; showFrame.top = jfUi.top; }
+    var sImg = (season && season.image) ? season.image : "";
+    var serImg = (showFrame && showFrame.detail && showFrame.detail.image) ? showFrame.detail.image :
+      (showFrame && showFrame.series ? showFrame.series.image : "");
+    var frame = { kind: "episodes", parentId: season.id, season: season, title: season.name || "Season",
+      seriesTitle: showFrame ? showFrame.title : "", seriesImage: serImg || sImg,
+      episodes: null, total: 0, loading: true, error: "", sel: 0, top: 0 };
+    jfUi.stack.push(frame);
+    jfUi.sel = 0; jfUi.top = 0; jfUi.btn = 0; jfUi.focus = "list";
+    log("jf: season " + frame.title + " id=" + season.id);
+    jfFetchEpisodes(frame);
+  }
+
+  function jfShowMove(d) {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "show") { return; }
+    var n = (f.seasons || []).length;
+    if (!n) { return; }
+    jfUi.sel = (jfUi.sel + d + n) % n;
+    jfShowKeepVisible(f);
+    renderJf();
+  }
+
+  function jfShowBtnMove(dx) {
+    if (jfUi.showFocus !== "next") { return; }
+    jfUi.btn = (jfUi.btn + dx + 4) % 4;
+    renderJf();
+  }
+
+  function jfShowActivate() {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "show") { return; }
+    if (jfUi.showFocus === "next" && f.nextup) {
+      var acts = ["play", "resume", "played", "fav"];
+      var act = acts[jfUi.btn] || "play";
+      if (act === "resume" && !(num(f.nextup.position_ticks) > 0)) { toast("No resume point"); return; }
+      jfEpDoAction(f.nextup, act);
+      return;
+    }
+    var list = f.seasons || [];
+    var season = list[jfUi.sel];
+    if (season) { jfOpenEpisodes(season, f); }
+  }
+
+  function jfEpMove(d) {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "episodes") { return; }
+    var n = (f.episodes || []).length;
+    if (!n) { return; }
+    var ns = jfUi.sel + d;
+    if (ns < 0 || ns >= n) { return; }
+    jfUi.sel = ns;
+    jfEpKeepVisible(f);
+    renderJf();
+  }
+
+  function jfEpActivate() {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "episodes") { return; }
+    var ep = (f.episodes || [])[jfUi.sel];
+    if (ep) {
+      log("jf: activate " + ep.name + " type=" + ep.type + " id=" + ep.id);
+      jfStartPlay(ep);
+    }
+  }
+
+  function jfEpSelected() {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "episodes") { return null; }
+    return (f.episodes || [])[jfUi.sel] || null;
+  }
+
+  function jfEpActions(ep, rowSel, btnIdx) {
+    var wrap = el("div", "jfep-actions");
+    var hasResume = (num(ep.position_ticks) || 0) > 0;
+    var defs = [
+      ["play", "play", "Play", false],
+      ["resume", "resume", "Resume", !hasResume],
+      ["played", "check", ep.played ? "Mark unplayed" : "Mark played", false],
+      ["fav", "favorite", ep.favorite ? "Remove favourite" : "Favourite", false]
+    ];
+    for (var i = 0; i < defs.length; i++) {
+      var d = defs[i];
+      var cls = "jfep-btn " + d[0];
+      if (rowSel && btnIdx === i) { cls += " focus"; }
+      if (d[0] === "played" && ep.played) { cls += " on"; }
+      if (d[0] === "fav" && ep.favorite) { cls += " on"; }
+      if (d[3]) { cls += " disabled"; }
+      var b = el("span", cls);
+      b.setAttribute("title", d[2]);
+      b.appendChild(jfIconSvg(d[1]));
+      (function (item, action, disabled) {
+        b.onclick = function () { if (!disabled) { jfEpDoAction(item, action); } };
+      })(ep, d[0], d[3]);
+      wrap.appendChild(b);
+    }
+    return wrap;
+  }
+
+  function jfEpPlay(ep, resume, audioIndex, audioTrack) {
+    if (!ep) { return; }
+    if (resume) {
+      var sec = Math.floor((num(ep.position_ticks) || 0) / 10000000);
+      if (sec <= 0) { toast("No resume point"); return; }
+      jfStartPlay(ep, sec, audioIndex, audioTrack);
+      return;
+    }
+    jfStartPlay(ep, 0, audioIndex, audioTrack);
+  }
+
+  function jfEpSetFlag(ep, flag, on) {
+    if (!ep || ep._busy) { return; }
+    ep._busy = true;
+    var url = (flag === "played" ? "/api/jellyfin/played?id=" : "/api/jellyfin/favorite?id=") +
+      encodeURIComponent(ep.id) + (flag === "played" ? "&played=" + (on ? "1" : "0") : "&favorite=" + (on ? "1" : "0"));
+    var x = new XMLHttpRequest();
+    x.open("POST", url, true);
+    x.timeout = 12000;
+    x.onload = function () {
+      ep._busy = false;
+      if (x.status === 200) {
+        if (flag === "played") {
+          ep.played = on;
+          ep.position_ticks = 0;
+        } else {
+          ep.favorite = on;
+        }
+        jfSyncItemObject(ep);
+        toast(flag === "played" ? (on ? "Marked played" : "Marked unplayed") : (on ? "Added to favourites" : "Removed from favourites"));
+        if (mode === "jf") {
+          var sf = jfCurFrame();
+          if (flag === "played" && on && sf && sf.kind === "show" && sf.nextup && sf.nextup.id === ep.id) {
+            jfFetchShow(sf);
+          } else {
+            renderJf();
+          }
+        }
+      } else {
+        toast("Jellyfin update failed");
+      }
+    };
+    x.onerror = function () { ep._busy = false; toast("Jellyfin unavailable"); };
+    x.ontimeout = x.onerror;
+    x.send();
+  }
+
+  function jfEpTogglePlayed(ep) {
+    if (ep) { jfEpSetFlag(ep, "played", !ep.played); }
+  }
+
+  function jfEpToggleFavourite(ep) {
+    if (ep) { jfEpSetFlag(ep, "fav", !ep.favorite); }
+  }
+
+  function jfEpDoAction(ep, action) {
+    if (action === "play") { jfEpPlay(ep, false); }
+    else if (action === "resume") { jfEpPlay(ep, true); }
+    else if (action === "played") { jfEpTogglePlayed(ep); }
+    else if (action === "fav") { jfEpToggleFavourite(ep); }
+  }
+
+  function jfEpPage(dir) {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "episodes") { return; }
+    var n = (f.episodes || []).length;
+    var rows = 5;
+    var pages = Math.ceil(n / rows);
+    if (n <= 0 || pages < 2) { return; }
+    var maxTop = Math.max(0, n - rows);
+    var p = Math.floor(jfUi.top / rows);
+    if (jfUi.top >= maxTop && maxTop > 0) { p = pages - 1; }
+    if (p < 0) { p = 0; }
+    if (p > pages - 1) { p = pages - 1; }
+    var np = p + dir;
+    if (np < 0) { np = 0; }
+    if (np > pages - 1) { np = pages - 1; }
+    if (np === p) { return; }
+    var offset = jfUi.sel - jfUi.top;
+    if (offset < 0) { offset = 0; }
+    if (offset >= rows) { offset = rows - 1; }
+    var ntop = Math.min(np * rows, maxTop);
+    jfUi.top = ntop;
+    jfUi.sel = Math.min(n - 1, ntop + offset);
+    renderJf();
+  }
+
+  function jfPage(dir) {
+    var f = jfCurFrame();
+    if (f && f.kind === "show") { jfShowMove(dir * 5); return; }
+    if (f && f.kind === "episodes") { jfEpPage(dir); return; }
+    var n = jfCurrentList().length;
+    if (!n) { return; }
+    var page = jfListView() ? 6 : ((jfUi.view === "poster" ? 2 : 3) * jfGridCols());
+    var maxTop = Math.max(0, n - (jfListView() ? 6 : (jfUi.view === "poster" ? 2 : 3) * jfGridCols()));
+    var offset = jfUi.sel - jfUi.top;
+    if (offset < 0) { offset = 0; }
+    if (offset >= page) { offset = page - 1; }
+    var ntop = Math.max(0, Math.min(maxTop, jfUi.top + dir * page));
+    jfUi.top = ntop;
+    jfUi.sel = Math.min(n - 1, ntop + offset);
+    jfKeepVisible();
+    renderJf();
+  }
+
+  var JF_EP_ACTIONS = ["play", "resume", "played", "fav"];
+  var JF_MOVIE_ACTIONS = ["play", "resume", "played", "fav"];
+
+  function jfEpFocusMove(dx) {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "episodes") { return; }
+    if (jfUi.btn === -1) {
+      if (dx > 0) { jfUi.btn = 0; }
+    } else {
+      var nb = jfUi.btn + dx;
+      if (nb < 0) { jfUi.btn = -1; }
+      else if (nb > 3) { jfUi.btn = 0; }
+      else { jfUi.btn = nb; }
+    }
+    renderJf();
+  }
+
+  function jfEpPressSelected() {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "episodes") { return; }
+    if (jfUi.btn === -1) { jfMarkSeasonPlayed(); return; }
+    var ep = jfEpSelected();
+    if (!ep) { return; }
+    jfEpDoAction(ep, JF_EP_ACTIONS[jfUi.btn] || "play");
+  }
+
+  function jfMarkSeasonPlayed() {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "episodes") { return; }
+    var eps = f.episodes || [];
+    if (!eps.length) { return; }
+    var unplayed = false;
+    for (var i = 0; i < eps.length; i++) {
+      if (!eps[i].played) { unplayed = true; break; }
+    }
+    if (!unplayed) { toast("Season already played"); return; }
+    if (f._marking) { return; }
+    f._marking = true;
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/jellyfin/season/played?id=" + encodeURIComponent(f.parentId), true);
+    x.timeout = 30000;
+    x.onload = function () {
+      f._marking = false;
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { j = null; }
+      if (x.status === 200 && j && j.ok) {
+        for (var k = 0; k < eps.length; k++) {
+          eps[k].played = true;
+          eps[k].position_ticks = 0;
+        }
+        if (f.season) { f.season.played = true; }
+        toast("Season marked played");
+        if (mode === "jf") { renderJf(); }
+      } else {
+        toast("Jellyfin update failed");
+      }
+    };
+    x.onerror = function () { f._marking = false; toast("Jellyfin unavailable"); };
+    x.ontimeout = x.onerror;
+    x.send();
+  }
+
+  function jfSyncItemObject(src) {
+    if (!src || !src.id) { return; }
+    function copy(dst) {
+      if (!dst || dst === src || dst.id !== src.id) { return; }
+      dst.played = src.played;
+      dst.favorite = src.favorite;
+      dst.position_ticks = src.position_ticks;
+      if (src.played_percentage !== undefined) { dst.played_percentage = src.played_percentage; }
+    }
+    for (var i = 0; i < jfUi.stack.length; i++) {
+      var fr = jfUi.stack[i];
+      if (fr.detail) { copy(fr.detail); }
+      if (fr.movie) { copy(fr.movie); }
+      if (fr.nextup) { copy(fr.nextup); }
+      if (fr.items) {
+        for (var j = 0; j < fr.items.length; j++) { copy(fr.items[j]); }
+      }
+    }
+  }
+
+  function jfFetchMovie(frame) {
+    frame.loading = true;
+    frame.error = "";
+    if (mode === "jf" && jfCurFrame() === frame) { renderJf(); }
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/jellyfin/item?id=" + encodeURIComponent(frame.parentId) + "&t=" + Date.now(), true);
+    x.timeout = 15000;
+    x.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { j = null; }
+      frame.loading = false;
+      if (x.status === 200 && j && j.ok && j.item) {
+        frame.detail = j.item;
+        var ad = jfAudioDefault(j.item);
+        frame.audio = ad ? num(ad.index) : -1;
+        frame.audioTrack = ad ? jfAudioOrdinalOf(j.item, ad) : -1;
+        frame.error = "";
+      } else {
+        frame.error = (x.status === 503 ? "Jellyfin is not configured" : "Jellyfin unavailable");
+      }
+      if (mode === "jf" && jfCurFrame() === frame) { renderJf(); }
+    };
+    x.onerror = function () {
+      frame.loading = false;
+      frame.error = "Jellyfin unavailable";
+      if (mode === "jf" && jfCurFrame() === frame) { renderJf(); }
+    };
+    x.ontimeout = x.onerror;
+    x.send();
+  }
+
+  function jfOpenMovie(movie) {
+    var cur = jfCurFrame();
+    if (cur) { cur.sel = jfUi.sel; cur.top = jfUi.top; }
+    else { jfUi.libSel = jfUi.sel; jfUi.libTop = jfUi.top; }
+    var frame = { kind: "movie", parentId: movie.id, movie: movie, title: movie.name,
+      detail: null, loading: true, error: "", sel: 0, top: 0, audio: -1, audioTrack: -1 };
+    jfUi.stack.push(frame);
+    jfUi.sel = 0; jfUi.top = 0; jfUi.btn = 0;
+    jfUi.focus = "list";
+    log("jf: movie " + movie.name + " id=" + movie.id);
+    jfFetchMovie(frame);
+  }
+
+  function jfMovieSelected() {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "movie") { return null; }
+    return f.detail || f.movie || null;
+  }
+
+  function jfMovieFocusMove(dx) {
+    jfUi.btn = (jfUi.btn + dx + 4) % 4;
+    renderJf();
+  }
+
+  function jfMovieAudioMove(dir) {
+    var f = jfCurFrame();
+    if (!f || f.kind !== "movie" || !f.detail) { return; }
+    var list = jfAudioStreams(f.detail);
+    if (list.length < 2) { return; }
+    jfSelectedAudio(f, f.detail);
+    var cur = num(f.audioTrack);
+    if (cur < 0 || cur >= list.length) { cur = 0; }
+    cur = (cur + dir + list.length) % list.length;
+    f.audio = num(list[cur].index);
+    f.audioTrack = cur;
+    renderJf();
+  }
+
+  function jfMovieAction(action) {
+    var d = jfMovieSelected();
+    if (!d) { return; }
+    var f = jfCurFrame();
+    if (f && f.kind === "movie" && f.detail) { jfSelectedAudio(f, f.detail); }
+    var ai = f ? f.audio : -1, at = f ? f.audioTrack : -1;
+    if (action === "play") { jfStartPlay(d, 0, ai, at); }
+    else if (action === "resume") { jfEpPlay(d, true, ai, at); }
+    else if (action === "played") { jfEpTogglePlayed(d); }
+    else if (action === "fav") { jfEpToggleFavourite(d); }
+  }
+
+  function jfMoviePressSelected() {
+    jfMovieAction(JF_MOVIE_ACTIONS[jfUi.btn] || "play");
+  }
+
+  var JF_VIDEO_CODECS = { h264: "H.264", avc: "H.264", avc1: "H.264", hevc: "HEVC", h265: "HEVC", av1: "AV1", vp9: "VP9", vp8: "VP8", mpeg2video: "MPEG-2", vc1: "VC-1" };
+  var JF_AUDIO_CODECS = { aac: "AAC", ac3: "AC-3", eac3: "E-AC-3", truehd: "TrueHD", dts: "DTS", flac: "FLAC", opus: "Opus", mp3: "MP3", vorbis: "Vorbis", pcm: "PCM" };
+
+  function jfVideoStream(d) {
+    var media = (d && d.media) ? d.media : [];
+    for (var i = 0; i < media.length; i++) {
+      if (String(media[i].type || "").toLowerCase() === "video") { return media[i]; }
+    }
+    return null;
+  }
+
+  function jfVideoResLabel(v) {
+    var w = num(v && v.width) || 0, h = num(v && v.height) || 0;
+    if ((w === 3840 || w === 4096) && h === 2160) { return "4K"; }
+    if (w === 2560 && h === 1440) { return "1440p"; }
+    if (w === 1920 && h === 1080) { return "1080p"; }
+    if (w === 1280 && h === 720) { return "720p"; }
+    if (w === 720 && h === 576) { return "576p"; }
+    if ((w === 720 || w === 854) && h === 480) { return "480p"; }
+    if (w > 0 && h > 0) { return w + "\u00d7" + h; }
+    if (h > 0) { return h + "p"; }
+    return "";
+  }
+
+  function jfVideoSummary(d) {
+    var v = jfVideoStream(d);
+    if (!v) { return ""; }
+    var parts = [];
+    var res = jfVideoResLabel(v);
+    if (res) { parts.push(res); }
+    var codec = jfVideoCodecs(v.codec);
+    if (codec) { parts.push(codec); }
+    var raw = String(v.video_range || "").toUpperCase();
+    var range = "";
+    if (!raw || raw === "SDR") { range = "SDR"; }
+    else if (raw.indexOf("DOVI") >= 0) { range = "Dolby Vision"; }
+    else if (raw.indexOf("HDR10PLUS") >= 0) { range = "HDR10+"; }
+    else if (raw.indexOf("HDR10") >= 0) { range = "HDR10"; }
+    else if (raw.indexOf("HLG") >= 0) { range = "HLG"; }
+    else if (raw !== "UNKNOWN") { range = raw; }
+    if (range) { parts.push(range); }
+    var fps = num(v.frame_rate) || 0;
+    if (fps > 31) { parts.push(Math.round(fps) + "fps"); }
+    return parts.join(" ");
+  }
+
+  function jfVideoCodecs(codec) {
+    var c = String(codec || "").toLowerCase();
+    if (!c) { return ""; }
+    return JF_VIDEO_CODECS[c] || c.toUpperCase();
+  }
+
+  function jfAudioSummary(a) {
+    var parts = [];
+    var codec = String(a.codec || "").toLowerCase();
+    if (codec) { parts.push(JF_AUDIO_CODECS[codec] || codec.toUpperCase()); }
+    var ch = num(a.channels) || 0;
+    var layout = String(a.channel_layout || "").toLowerCase();
+    var chLabel = "";
+    if (ch === 1) { chLabel = "Mono"; }
+    else if (ch === 2) { chLabel = "2.0"; }
+    else if (ch === 6 || layout.indexOf("5.1") >= 0) { chLabel = "5.1"; }
+    else if (ch === 8 || layout.indexOf("7.1") >= 0) { chLabel = "7.1"; }
+    else if (ch > 0) { chLabel = ch + "ch"; }
+    if (chLabel) { parts.push(chLabel); }
+    var title = String(a.title || "").trim();
+    if (title && title.length <= 28 && title.toLowerCase().indexOf(codec) < 0) { parts.push(title); }
+    if (a.default) { parts.push("Default"); }
+    return parts.join(" - ");
+  }
+
+  function jfAudioStreams(d) {
+    var media = (d && d.media) ? d.media : [];
+    var out = [];
+    for (var i = 0; i < media.length; i++) {
+      if (String(media[i].type || "").toLowerCase() === "audio") { out.push(media[i]); }
+    }
+    return out;
+  }
+
+  function jfAudioOrdinalOf(d, stream) {
+    var list = jfAudioStreams(d);
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] === stream || (num(list[i].index) === num(stream.index) && num(list[i].index) >= 0)) { return i; }
+    }
+    return -1;
+  }
+
+  function jfAudioDefault(d) {
+    var list = jfAudioStreams(d);
+    if (!list.length) { return null; }
+    var def = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].default) { def = list[i]; break; }
+    }
+    if (def && def.direct_playable) { return def; }
+    for (var j = 0; j < list.length; j++) {
+      if (list[j].direct_playable) { return list[j]; }
+    }
+    return def || list[0];
+  }
+
+  function jfSelectedAudio(frame, d) {
+    var list = jfAudioStreams(d);
+    if (!list.length) { return null; }
+    var want = frame ? num(frame.audio) : -1;
+    for (var i = 0; i < list.length; i++) {
+      if (num(list[i].index) === want) {
+        if (frame) { frame.audioTrack = i; }
+        return list[i];
+      }
+    }
+    var ad = jfAudioDefault(d);
+    if (frame && ad) {
+      frame.audio = num(ad.index);
+      frame.audioTrack = jfAudioOrdinalOf(d, ad);
+    }
+    return ad;
+  }
+
+  function jfMovieActions(d, btnIdx) {
+    var wrap = el("div", "jfmovie-actions");
+    var hasResume = (num(d.position_ticks) || 0) > 0;
+    var defs = [
+      ["play", "play", "Play", false],
+      ["resume", "resume", "Resume", !hasResume],
+      ["played", "check", d.played ? "Played" : "Mark Played", false],
+      ["fav", "favorite", "Favourite", false]
+    ];
+    for (var i = 0; i < defs.length; i++) {
+      var def = defs[i];
+      var cls = "jfmovie-btn " + def[0];
+      if (btnIdx === i) { cls += " focus"; }
+      if (def[0] === "played" && d.played) { cls += " on"; }
+      if (def[0] === "fav" && d.favorite) { cls += " on"; }
+      if (def[3]) { cls += " disabled"; }
+      var b = el("span", cls);
+      b.setAttribute("title", def[2]);
+      b.setAttribute("aria-label", def[2]);
+      b.appendChild(jfIconSvg(def[1]));
+      (function (item, action, disabled) {
+        b.onclick = function () { if (!disabled) { jfMovieAction(action); } };
+      })(d, def[0], def[3]);
+      wrap.appendChild(b);
+    }
+    return wrap;
+  }
+
+  function renderJfMovie(frame, body) {
+    if (frame.loading && !frame.detail) {
+      body.appendChild(el("div", "rempty", "Loading…"));
+      return;
+    }
+    if (frame.error && !frame.detail) {
+      body.appendChild(el("div", "rempty", frame.error));
+      return;
+    }
+    var d = frame.detail || frame.movie || {};
+    var wrap = el("div", "jfshow jfmovie");
+    wrap.appendChild(jfArtBox(d, "jfshow-art"));
+    var info = el("div", "jfshow-info");
+    info.appendChild(el("div", "jfshow-title", d.name || frame.title || ""));
+    var meta = [];
+    if (d.year) { meta.push(String(d.year)); }
+    var dur = jfDuration(d.runtime_ticks);
+    if (dur) { meta.push(dur); }
+    if (d.official_rating) { meta.push(d.official_rating); }
+    if (num(d.community_rating) > 0) { meta.push("★ " + (Math.round(num(d.community_rating) * 10) / 10)); }
+    if (d.genres && d.genres.length) { meta.push(d.genres.slice(0, 3).join(", ")); }
+    if (d.played) { meta.push("Watched"); }
+    else if (num(d.played_percentage) > 0) { meta.push(Math.round(num(d.played_percentage)) + "% watched"); }
+    info.appendChild(el("div", "jfshow-meta", meta.join(" · ")));
+    if (d.overview) { info.appendChild(el("div", "jfshow-overview", d.overview)); }
+    var vsum = jfVideoSummary(d);
+    var auds = jfAudioStreams(d);
+    var sela = jfSelectedAudio(frame, d);
+    if (vsum || auds.length) {
+      var md = el("div", "jfmedia");
+      if (vsum) {
+        var vr = el("div", "jfmedia-row");
+        vr.appendChild(el("span", "jfmedia-lab", "Video"));
+        vr.appendChild(el("span", "jfmedia-val", vsum));
+        md.appendChild(vr);
+      }
+      if (auds.length) {
+        var selOrd = num(frame.audioTrack);
+        if (selOrd < 0 || selOrd >= auds.length) { selOrd = jfAudioOrdinalOf(d, sela); }
+        var maxA = 3, startA = 0;
+        if (auds.length > maxA) {
+          startA = Math.max(0, Math.min(selOrd - 1, auds.length - maxA));
+        }
+        var endA = Math.min(auds.length, startA + maxA);
+        for (var ai = startA; ai < endA; ai++) {
+          var ar = el("div", "jfmedia-row jfaudio" + (ai === selOrd ? " sel" : ""));
+          ar.appendChild(el("span", "jfmedia-lab", "Audio"));
+          ar.appendChild(el("span", "jfmedia-val", jfAudioSummary(auds[ai])));
+          if (auds.length > 1) {
+            ar.appendChild(el("span", "jfmedia-count", (ai + 1) + "/" + auds.length));
+          }
+          md.appendChild(ar);
+        }
+      }
+      info.appendChild(md);
+    }
+    var needWarn = sela ? !sela.direct_playable : !!d.needs_transcode;
+    if (needWarn) {
+      var wv = jfVideoStream(d);
+      var wres = jfVideoResLabel(wv);
+      var wtxt = "Transcode needed \u2014 plays as " + (d.transcode_target || "720p30 H.264/AAC (HLS)");
+      if (wres) { wtxt += " \u00b7 source " + wres; }
+      info.appendChild(el("div", "jfwarn", wtxt));
+    }
+    info.appendChild(jfMovieActions(d, jfUi.btn));
+    wrap.appendChild(info);
+    body.appendChild(wrap);
+  }
+
+  function renderJfShow(frame, body) {
+    if (frame.loading && !frame.detail) {
+      body.appendChild(el("div", "rempty", "Loading…"));
+      return;
+    }
+    if (frame.error) {
+      body.appendChild(el("div", "rempty", frame.error));
+      return;
+    }
+    var d = frame.detail || frame.series || {};
+    var wrap = el("div", "jfshow" + (frame.nextup ? " has-nextup" : ""));
+    wrap.appendChild(jfArtBox(d, "jfshow-art"));
+    var info = el("div", "jfshow-info");
+    info.appendChild(el("div", "jfshow-title", d.name || frame.title || ""));
+    var meta = [];
+    if (d.year) { meta.push(String(d.year)); }
+    if (d.series_status) { meta.push(d.series_status); }
+    var seasons = frame.seasons || [];
+    meta.push(seasons.length + " season" + (seasons.length === 1 ? "" : "s"));
+    if (d.played) { meta.push("Watched"); }
+    else if (num(d.played_percentage) > 0) { meta.push(Math.round(num(d.played_percentage)) + "% watched"); }
+    info.appendChild(el("div", "jfshow-meta", meta.join(" · ")));
+    if (d.overview) { info.appendChild(el("div", "jfshow-overview", d.overview)); }
+    if (frame.nextup) {
+      var nx = frame.nextup;
+      info.appendChild(el("div", "jfseasons-head jfnext-head", "Next up"));
+      var nl = el("div", "jfnext");
+      var nrow = el("div", "jfep-row jfnext-row" + (jfUi.showFocus === "next" ? " sel" : ""));
+      nrow.appendChild(jfArtBox(nx, "jfep-thumb"));
+      var ninfo = el("div", "jfep-info");
+      var nseason = num(nx.season_number) || 0;
+      var nep = num(nx.episode_number) || 0;
+      var nnum = nseason > 0 ? ("S" + p2(nseason) + " E" + p2(nep)) : ("E" + p2(nep));
+      ninfo.appendChild(el("div", "jfep-name", nnum + (nx.name ? " - " + nx.name : "")));
+      var nparts = [];
+      var nowSec = Math.floor(Date.now() / 1000);
+      var rt = num(nx.runtime_ticks) || 0, posT = num(nx.position_ticks) || 0;
+      var rem = (rt > 0 && posT > 0) ? Math.max(0, rt - posT) : rt;
+      var ndur = jfDuration(rem > 0 ? rem : rt);
+      if (ndur) { nparts.push(ndur + (posT > 0 ? " left" : "")); }
+      var nsecs = Math.round((rem > 0 ? rem : rt) / 10000000);
+      if (nsecs > 0) { nparts.push("Ends at " + localClock(nowSec + nsecs)); }
+      ninfo.appendChild(el("div", "jfep-meta", nparts.join(" · ")));
+      nrow.appendChild(ninfo);
+      nrow.appendChild(jfEpActions(nx, jfUi.showFocus === "next", jfUi.btn));
+      nl.appendChild(nrow);
+      info.appendChild(nl);
+    }
+    info.appendChild(el("div", "jfseasons-head", "Seasons"));
+    var sw = el("div", "jfseasons");
+    if (!seasons.length) {
+      sw.appendChild(el("div", "jfshow-meta", "No seasons"));
+    } else {
+      jfShowKeepVisible(frame);
+      var end = Math.min(seasons.length, jfUi.top + 5);
+      for (var i = jfUi.top; i < end; i++) {
+        var s = seasons[i];
+        var card = el("div", "jfseason" + (i === jfUi.sel ? " sel" : ""));
+        card.appendChild(jfArtBox(s, "jfseason-art"));
+        card.appendChild(el("div", "jfseason-name", s.name || ("Season " + (s.index_number || ""))));
+        sw.appendChild(card);
+      }
+    }
+    info.appendChild(sw);
+    wrap.appendChild(info);
+    body.appendChild(wrap);
+  }
+
+  function renderJfEpisodes(frame, body) {
+    if (frame.loading && !(frame.episodes && frame.episodes.length)) {
+      body.appendChild(el("div", "rempty", "Loading…"));
+      return;
+    }
+    if (frame.error) {
+      body.appendChild(el("div", "rempty", frame.error));
+      return;
+    }
+    var season = frame.season || {};
+    var eps = frame.episodes || [];
+    var wrap = el("div", "jfep");
+    var left = el("div", "jfep-left");
+    var artObj = { name: season.name || frame.title, image: season.image || frame.seriesImage, played: season.played };
+    left.appendChild(jfArtBox(artObj, "jfep-art"));
+    var allPlayed = eps.length > 0;
+    for (var ai = 0; ai < eps.length; ai++) { if (!eps[ai].played) { allPlayed = false; break; } }
+    var mark = el("div", "jfseason-mark" + (allPlayed ? " done" : "") + (jfUi.btn === -1 ? " focus" : ""));
+    mark.appendChild(jfIconSvg("check"));
+    mark.appendChild(el("span", "jfseason-mark-txt", allPlayed ? "Season Played" : "Mark Season Played"));
+    mark.onclick = function () { jfMarkSeasonPlayed(); };
+    left.appendChild(mark);
+    wrap.appendChild(left);
+    var right = el("div", "jfep-right");
+    var head = el("div", "jfep-head");
+    head.appendChild(el("div", "jfep-title", season.name || frame.title || "Season"));
+    var subText = (frame.seriesTitle ? frame.seriesTitle + " · " : "") + eps.length + " episode" + (eps.length === 1 ? "" : "s");
+    head.appendChild(el("div", "jfep-sub", subText));
+    right.appendChild(head);
+    var list = el("div", "jfep-list");
+    if (!eps.length) {
+      list.appendChild(el("div", "rempty", "No episodes"));
+    } else {
+      jfEpKeepVisible(frame);
+      var now = Math.floor(Date.now() / 1000);
+      var end = Math.min(eps.length, jfUi.top + 5);
+      for (var i = jfUi.top; i < end; i++) {
+        var ep = eps[i];
+        var row = el("div", "jfep-row" + (i === jfUi.sel ? " sel" : ""));
+        row.appendChild(jfArtBox(ep, "jfep-thumb"));
+        var inf = el("div", "jfep-info");
+        var numStr = "E" + p2(num(ep.episode_number) || 0);
+        inf.appendChild(el("div", "jfep-name", numStr + (ep.name ? " · " + ep.name : "")));
+        var parts = [];
+        var dur = jfDuration(ep.runtime_ticks);
+        if (dur) { parts.push(dur); }
+        var secs = Math.round((num(ep.runtime_ticks) || 0) / 10000000);
+        if (secs > 0) { parts.push("Ends at " + localClock(now + secs)); }
+        var m = el("div", "jfep-meta", parts.join(" · "));
+        if (ep.played) { m.appendChild(el("span", "watched", " · ✓ Watched")); }
+        inf.appendChild(m);
+        row.appendChild(inf);
+        row.appendChild(jfEpActions(ep, i === jfUi.sel, jfUi.btn));
+        list.appendChild(row);
+      }
+    }
+    right.appendChild(list);
+    wrap.appendChild(right);
+    body.appendChild(wrap);
+  }
+
+  function jfPushFrame(parentId, types, recursive, title) {
+    var cur = jfCurFrame();
+    if (cur) { cur.sel = jfUi.sel; cur.top = jfUi.top; }
+    else { jfUi.libSel = jfUi.sel; jfUi.libTop = jfUi.top; }
+    var frame = { kind: "items", parentId: parentId, types: types, recursive: !!recursive, title: title,
+      items: null, total: 0, loading: true, error: "", sel: 0, top: 0 };
+    jfUi.stack.push(frame);
+    jfUi.sel = 0; jfUi.top = 0;
+    jfUi.focus = "list";
+    jfUi.optTouched = false;
+    jfApplyLibraryPrefs(parentId, true);
+    log("jf: open " + title + " types=" + types + " parent=" + parentId);
+    jfFetchFrame(frame);
+  }
+
+  function openJellyfin() {
+    if (mode !== "live" && mode !== "menu") { return; }
+    microClose();
+    if (mode === "menu") { closeMenu(); }
+    weakHide();
+    hideOsd(); hideMsg(); clearDigits();
+    if (ts.mode === "paused") { hideTsOsd(); }
+    mode = "jf";
+    jfUi.loaded = false;
+    jfUi.libraries = [];
+    jfUi.error = "";
+    jfUi.sel = 0; jfUi.top = 0;
+    jfUi.stack = [];
+    jfUi.focus = "list"; jfUi.opt = 0;
+    $("jf").className = "";
+    if (jfUi.timer) { clearInterval(jfUi.timer); }
+    jfUi.timer = setInterval(function () {
+      if (mode === "jf" && !jfUi.stack.length) { fetchJellyfinLibraries(); }
+    }, 30000);
+    log("jf: open");
+    fetchJellyfinPrefs();
+    renderJf();
+    fetchJellyfinLibraries();
+  }
+
+  function closeJellyfin(silent) {
+    if (jfUi.timer) { clearInterval(jfUi.timer); jfUi.timer = null; }
+    $("jf").className = "hidden";
+    mode = "live";
+    if (!silent) {
+      if (weakRestore()) { log("jf: close"); return; }
+      if (ts.mode === "paused") { livePauseInfoRefresh(); }
+    } else {
+      weakHide();
+    }
+    log("jf: close");
+  }
+
+  function jfMove(dx, dy) {
+    var n = jfCurrentList().length;
+    if (!n) { return; }
+    if (jfListView()) {
+      if (dy !== 0) {
+        var nv = jfUi.sel + dy;
+        if (nv >= 0 && nv < n) { jfUi.sel = nv; }
+      }
+    } else {
+      var cols = jfGridCols();
+      if (dy !== 0) {
+        var ny = jfUi.sel + dy * cols;
+        if (ny >= 0 && ny < n) { jfUi.sel = ny; }
+      } else if (dx !== 0) {
+        jfUi.sel = (jfUi.sel + dx + n) % n;
+      }
+    }
+    jfKeepVisible();
+    renderJf();
+  }
+
+  function jfBack() {
+    var cf = jfCurFrame();
+    if (cf && cf.kind === "show" && jfUi.showFocus === "next") { jfUi.showFocus = "seasons"; renderJf(); return; }
+    if (jfUi.focus === "opts") { jfUi.focus = "list"; renderJf(); return; }
+    if (!jfUi.stack.length) { closeJellyfin(); return; }
+    jfUi.stack.pop();
+    jfUi.focus = "list";
+    jfUi.optTouched = false;
+    var f = jfCurFrame();
+    if (f) {
+      jfUi.sel = num(f.sel) || 0;
+      jfUi.top = num(f.top) || 0;
+      if (f.kind === "items") { jfApplyLibraryPrefs(f.parentId, false); }
+    } else {
+      jfUi.sel = num(jfUi.libSel) || 0;
+      jfUi.top = num(jfUi.libTop) || 0;
+    }
+    log("jf: back stack=" + jfUi.stack.length);
+    renderJf();
+  }
+
+  function jfActivate() {
+    var list = jfCurrentList();
+    var x = list[jfUi.sel];
+    if (!x) { return; }
+    var frame = jfCurFrame();
+    if (!frame) {
+      var types = (x.collection_type === "tvshows") ? "Series" : "Movie,Series,Video";
+      var rec = (x.collection_type === "tvshows");
+      jfPushFrame(x.id, types, rec, x.name);
+      return;
+    }
+    var t = String(x.type || "").toLowerCase();
+    if (t === "series") {
+      jfOpenShow(x);
+      return;
+    }
+    if (t === "movie") {
+      jfOpenMovie(x);
+      return;
+    }
+    if (t === "season") {
+      jfOpenEpisodes(x, frame && frame.kind === "show" ? frame : null);
+      return;
+    }
+    log("jf: activate " + x.name + " type=" + x.type + " id=" + x.id);
+    jfStartPlay(x);
+  }
+
+  function jfHlsLoadScript(cb) {
+    if (window.Hls) { cb(); return; }
+    if (jfPlay._hlsLoading) { return; }
+    jfPlay._hlsLoading = true;
+    var s = document.createElement("script");
+    s.src = "/hls-1.2.0.min.js";
+    s.onload = function () { jfPlay._hlsLoading = false; cb(); };
+    s.onerror = function () {
+      jfPlay._hlsLoading = false;
+      toast("hls.js failed to load");
+      jfStopPlay("jf");
+    };
+    document.head.appendChild(s);
+  }
+
+  function jfStartHlsPlay(item, planUrl, token, startSec, gen) {
+    if (gen !== jfPlay.gen || mode !== "jfplay") { return; }
+    jfPlay.hls = true;
+    jfPlay.token = token || "";
+    jfPlay.hlsObj = null;
+    jfHlsLoadScript(function () {
+      if (gen !== jfPlay.gen || mode !== "jfplay") { return; }
+      if (!window.Hls || !Hls.isSupported()) {
+        toast("HLS not supported");
+        jfStopPlay("jf");
+        return;
+      }
+      var wrap = $("jfvideo-wrap"), v = $("jfvideo");
+      if (!wrap || !v) {
+        toast("Playback failed");
+        jfStopPlay("jf");
+        return;
+      }
+      $("jf").className = "hidden";
+      try { v.onerror = null; v.pause(); v.removeAttribute("src"); v.load(); } catch (e) { }
+      v.muted = true;
+      v.volume = 0.5;
+      wrap.className = "";
+      iptvVideoBodyClass(true);
+      var hcfg = { debug: false, enableWorker: false, subtitleDisplay: false, renderTextTracksNatively: false,
+        manifestLoadingMaxRetry: 2, manifestLoadingRetryDelay: 1000, manifestLoadingMaxRetryTimeout: 16000 };
+      if (typeof startSec === "number" && startSec > 0) { hcfg.startPosition = startSec; }
+      var hls = new Hls(hcfg);
+      jfPlay.hlsObj = hls;
+      hls.on(Hls.Events.ERROR, function (ev, data) {
+        if (gen !== jfPlay.gen) { return; }
+        if (data && data.fatal) {
+          log("jf: hls error " + (data.details || ""));
+          toast("Playback failed");
+          jfStopPlay("jf");
+        }
+      });
+      hls.on(Hls.Events.MANIFEST_PARSED, function () {
+        if (gen !== jfPlay.gen || mode !== "jfplay") { return; }
+        try { hls.subtitleTrack = -1; } catch (e) { }
+        iptvDisableSubs(v);
+        jfPlay.starting = false;
+        jfPlay.active = true;
+        jfPlay.ticks = 0;
+        if (jfPlay.timer) { clearInterval(jfPlay.timer); }
+        jfPlay.timer = setInterval(jfPlayTick, 1000);
+        v.muted = true;
+        try { v.play(); } catch (e) { }
+        setTimeout(function () {
+          if (gen !== jfPlay.gen || !jfPlay.active || jfPlay.paused) { return; }
+          v.muted = false;
+          if (v.paused) { try { v.play(); } catch (e) { } }
+        }, 1500);
+        log("jf: hls start " + item.name + " start=" + (startSec || 0));
+        if (startSec > 0) { toast("Resuming at " + jfFmtRuntime(startSec * 10000000)); }
+      });
+      v.onerror = function () {
+        if (gen !== jfPlay.gen) { return; }
+        log("jf: hls video error");
+        toast("Playback failed");
+        jfStopPlay("jf");
+      };
+      hls.loadSource(planUrl);
+      hls.attachMedia(v);
+    });
+  }
+
+  function jfSetNativeAudio(gen, audioIndex, fallbackTrack, tries) {
+    if (!(audioIndex >= 0) && !(fallbackTrack >= 0)) { return; }
+    tries = tries || 0;
+    setTimeout(function () {
+      if (!jfPlay.active || jfPlay.gen !== gen) { return; }
+      var n = -1;
+      try { n = num(call("Ag_audio_getNoOfTrack", [])); } catch (e) { }
+      if (!(n > 0)) {
+        if (tries < 14) { jfSetNativeAudio(gen, audioIndex, fallbackTrack, tries + 1); }
+        return;
+      }
+      var want = -1;
+      var pidWanted = audioIndex >= 0 ? audioIndex + 1 : -1;
+      if (n > 0 && pidWanted >= 0) {
+        for (var i = 0; i < n; i++) {
+          var pid = -1;
+          try { pid = num(call("Ag_audio_getPIDByIndex", [i])); } catch (e) { }
+          if (pid === pidWanted) { want = i; break; }
+        }
+      }
+      if (want < 0 && fallbackTrack >= 0 && fallbackTrack < n) { want = fallbackTrack; }
+      var cur = -1;
+      try { cur = num(call("Ag_audio_getTrack", [])); } catch (e) { }
+      if (want < 0 && n > 0) {
+        if (cur < 0 || cur >= n) { want = 0; }
+      }
+      if (want < 0) {
+        if (tries < 14) { jfSetNativeAudio(gen, audioIndex, fallbackTrack, tries + 1); }
+        return;
+      }
+      if (cur === want && tries > 0) {
+        if (tries === 1) { log("jf: native audio ok track=" + cur + " n=" + n + " index=" + audioIndex); }
+        return;
+      }
+      var r = -1;
+      try { r = call("Ag_audio_setTrackByIndex", [want]); } catch (e) { }
+      log("jf: native audio index=" + audioIndex + " pid=" + pidWanted + " -> track=" + want + " r=" + r + " cur=" + cur + " n=" + n + " try=" + tries);
+      if (tries < 12) { jfSetNativeAudio(gen, audioIndex, fallbackTrack, tries + 1); }
+    }, tries === 0 ? 400 : 450);
+  }
+
+  function jfResumeSeekReady(gen, sec, tries) {
+    if (!jfPlay.active || jfPlay.gen !== gen) { return; }
+    tries = tries || 0;
+    var st = -1, cur = -1, n = -1;
+    try {
+      st = num(call("Ag_vod_getStatus", []));
+      cur = num(call("Ag_vod_getCurrentTime", []));
+      n = num(call("Ag_audio_getNoOfTrack", []));
+    } catch (e) { }
+    var ready = (st === 1 && n > 0 && cur > 0);
+    if (ready || tries >= 20) {
+      var sr = -1;
+      try { sr = call("Ag_vod_seek", [sec]); } catch (e) { }
+      log("jf: resume seek " + sec + " r=" + sr + " st=" + st + " cur=" + cur + " n=" + n + " tries=" + tries);
+      toast("Resuming at " + jfFmtRuntime(sec * 10000000));
+      setTimeout(function () {
+        if (jfPlay.active && jfPlay.gen === gen) { jfSetNativeAudio(gen, jfPlay.audioIndex, jfPlay.audioTrack, 0); }
+      }, 350);
+      if (num(sr) !== 0 && tries < 24) {
+        setTimeout(function () { jfResumeSeekReady(gen, sec, tries + 1); }, 300);
+      }
+      return;
+    }
+    setTimeout(function () { jfResumeSeekReady(gen, sec, tries + 1); }, 250);
+  }
+
+  function jfStartNativePlay(item, gen) {
+    if (gen !== jfPlay.gen || mode !== "jfplay") { return; }
+    jfPlay.hls = false;
+    var base = window.location.protocol + "//" + window.location.host;
+    var url = base + "/api/jellyfin/stream?id=" + encodeURIComponent(item.id);
+    var r = -1;
+    try { r = call("Ag_vod_play", [url, 0]); } catch (e) { log("jf: play err " + e); }
+    log("jf: native play r=" + r);
+    jfPlay.starting = false;
+    if (num(r) !== 0) {
+      toast("Playback failed");
+      jfStopPlay("jf");
+      return;
+    }
+    jfPlay.active = true;
+    jfPlay.ticks = 0;
+    if (jfPlay.timer) { clearInterval(jfPlay.timer); }
+    jfPlay.timer = setInterval(jfPlayTick, 1000);
+    jfSetNativeAudio(gen, jfPlay.audioIndex, jfPlay.audioTrack, 0);
+    if (jfPlay.startAt > 0) {
+      jfResumeSeekReady(gen, jfPlay.startAt, 0);
+    }
+  }
+
+  function jfStartPlay(item, startSec, audioIndex, audioTrack) {
+    if (jfPlay.active || jfPlay.starting) { return; }
+    var v = daemon && daemon.viewing_lcn ? daemon.viewing_lcn : null;
+    var lcn = (v && num(v.lcn)) || lastLcn || 7;
+    jfPlay.gen++;
+    var gen = jfPlay.gen;
+    jfPlay.item = item;
+    jfPlay.audioIndex = (audioIndex !== undefined && audioIndex !== null) ? num(audioIndex) : -1;
+    jfPlay.audioTrack = (audioTrack !== undefined && audioTrack !== null) ? num(audioTrack) : -1;
+    jfPlay.lcn = lcn;
+    jfPlay.paused = false;
+    jfPlay.starting = true;
+    jfPlay.hls = false;
+    jfPlay.token = "";
+    jfPlay.hlsObj = null;
+    jfPlay.startAt = Math.max(0, Math.floor(num(startSec) || 0));
+    jfPlay.overviewId = "";
+    if (jfPlay.seekTimer) { clearTimeout(jfPlay.seekTimer); jfPlay.seekTimer = null; }
+    if (jfPlay.seekUnmuteTimer) { clearTimeout(jfPlay.seekUnmuteTimer); jfPlay.seekUnmuteTimer = null; }
+    if (jfPlay.seekMutePrev !== null && jfPlay.seekMutePrev !== undefined) { playerMuteRestore(jfPlay.seekMutePrev); jfPlay.seekMutePrev = null; }
+    jfPlay.seekTarget = null;
+    jfPlay.ticks = 0;
+    jfPlay.lastCur = 0;
+    jfPlay.total = 0;
+    $("jf").className = "hidden";
+    mode = "jfplay";
+    log("jf: play " + item.name + " id=" + item.id + " lcn=" + lcn);
+    toast("Starting " + item.name);
+    try { call("Ag_timeShift_stop", [1]); } catch (e) { }
+    try { call("Ag_dvb_stop", [0]); } catch (e) { }
+    setTimeout(function () {
+      if (gen !== jfPlay.gen || mode !== "jfplay") { return; }
+      var x = new XMLHttpRequest();
+      var planUrl = "/api/jellyfin/plan?id=" + encodeURIComponent(item.id) + "&t=" + Date.now();
+      if (jfPlay.audioIndex >= 0) { planUrl += "&audio=" + jfPlay.audioIndex; }
+      x.open("GET", planUrl, true);
+      x.timeout = 15000;
+      x.onload = function () {
+        if (gen !== jfPlay.gen || mode !== "jfplay") { return; }
+        var j = null;
+        try { j = JSON.parse(x.responseText); } catch (e) { j = null; }
+        if (x.status === 200 && j && j.ok && j.mode === "direct") {
+          if (j.audio_index !== undefined && j.audio_index !== null && jfPlay.audioIndex < 0) {
+            jfPlay.audioIndex = num(j.audio_index);
+            log("jf: plan default audio index=" + jfPlay.audioIndex);
+          }
+          jfStartNativePlay(item, gen);
+        } else if (x.status === 200 && j && j.ok && j.mode === "hls" && j.url) {
+          jfStartHlsPlay(item, j.url, j.token, jfPlay.startAt, gen);
+        } else {
+          toast("Playback failed");
+          jfStopPlay("jf");
+        }
+      };
+      x.onerror = function () {
+        if (gen !== jfPlay.gen) { return; }
+        toast("Jellyfin unavailable");
+        jfStopPlay("jf");
+      };
+      x.ontimeout = x.onerror;
+      x.send();
+    }, 2500);
+  }
+
+  function jfPlayTick() {
+    if (!jfPlay.active) { return; }
+    if (jfPlay.hls) {
+      var v = $("jfvideo");
+      if (!v) { return; }
+      var hcur = num(v.currentTime) || 0;
+      var htot = num(v.duration) || 0;
+      jfPlay.lastCur = hcur;
+      jfPlay.total = htot;
+      jfPlay.ticks++;
+      if (v.ended && jfPlay.ticks > 2) {
+        log("jf: hls ended");
+        jfStopPlay("jf");
+      }
+      return;
+    }
+    var st = -1, cur = -1, tot = 0;
+    try {
+      st = num(call("Ag_vod_getStatus", []));
+      cur = num(call("Ag_vod_getCurrentTime", []));
+      tot = num(call("Ag_vod_getTotalTime", []));
+    } catch (e) { }
+    jfPlay.lastCur = cur;
+    jfPlay.total = tot;
+    jfPlay.ticks++;
+    if (st === 8 && jfPlay.ticks > 2) {
+      log("jf: playback ended");
+      jfStopPlay("jf");
+    }
+  }
+
+  function jfReturnToJf() {
+    if (jfPlay.timer) { clearInterval(jfPlay.timer); jfPlay.timer = null; }
+    jfPlay.active = false;
+    jfPlay.starting = false;
+    $("jf").className = "";
+    mode = "jf";
+    renderJf();
+  }
+
+  function jfReportProgress(item, curSec, totSec) {
+    if (!item) { return; }
+    if (!(curSec > 0)) { return; }
+    if (totSec > 0 && curSec >= totSec - 1) { return; }
+    var ticks = Math.round(curSec * 10000000);
+    item.position_ticks = ticks;
+    item.played = false;
+    if (totSec > 0) {
+      item.played_percentage = Math.max(0, Math.min(100, (curSec / totSec) * 100));
+    }
+    jfSyncItemObject(item);
+    log("jf: report progress " + item.name + " " + curSec.toFixed(1) + "s ticks=" + ticks);
+    var x = new XMLHttpRequest();
+    x.open("POST", "/api/jellyfin/progress", true);
+    x.timeout = 12000;
+    x.setRequestHeader("Content-Type", "application/json");
+    x.onload = function () {
+      if (x.status !== 200) { log("jf: progress failed " + x.status); }
+    };
+    x.onerror = function () { log("jf: progress error"); };
+    x.ontimeout = x.onerror;
+    x.send(JSON.stringify({ id: item.id, position_ticks: ticks }));
+  }
+
+  function jfInfoState() {
+    var cur = 0, tot = 0, paused = !!jfPlay.paused;
+    if (jfPlay.hls) {
+      var v = $("jfvideo");
+      if (v) {
+        cur = num(v.currentTime) || 0;
+        tot = num(v.duration) || 0;
+        paused = !!v.paused;
+      }
+    } else {
+      try {
+        cur = num(call("Ag_vod_getCurrentTime", []));
+        tot = num(call("Ag_vod_getTotalTime", []));
+      } catch (e) { }
+      if (cur < 0) { cur = num(jfPlay.lastCur) || 0; }
+      if (tot <= 0) { tot = num(jfPlay.total) || 0; }
+      try {
+        var st = num(call("Ag_vod_getStatus", []));
+        if (st === 2) { paused = true; }
+        else if (st === 1) { paused = false; }
+      } catch (e) { }
+    }
+    if (cur < 0) { cur = 0; }
+    if (tot <= 0) { tot = num(jfPlay.total) || 0; }
+    var seeking = (jfPlay.seekTarget !== null && jfPlay.seekTarget !== undefined);
+    var dispCur = seeking ? jfPlay.seekTarget : cur;
+    if (seeking) { paused = true; }
+    if (!seeking) { jfPlay.lastCur = cur; }
+    if (tot > 0) { jfPlay.total = tot; }
+    jfPlay.paused = paused;
+    var now = Math.floor(Date.now() / 1000);
+    if (paused && !jfPlay.pausedAt) { jfPlay.pausedAt = now; }
+    if (!paused) { jfPlay.pausedAt = 0; }
+    var rem = Math.max(0, tot - dispCur);
+    var base = (paused && jfPlay.pausedAt) ? jfPlay.pausedAt : now;
+    return { cur: dispCur, total: tot, remaining: rem, paused: paused, ends: tot > 0 ? base + rem : 0, seeking: seeking };
+  }
+
+  function jfInfoUpdateFields(st) {
+    if (mode !== "jfinfo") { return; }
+    $("ip-ch").textContent = "JELLYFIN" + (st.paused ? "  \u00b7  PAUSED" : "");
+    var clock = $("ip-clock");
+    if (clock) { clock.textContent = localClock(Math.floor(Date.now() / 1000)); }
+    var stEl = $("ip-jf-state");
+    if (stEl) {
+      stEl.className = st.paused ? "ip-paused" : "";
+      stEl.textContent = st.paused ? "Paused" : "Playing";
+    }
+    var posEl = $("ip-jf-pos");
+    if (posEl) { posEl.textContent = " " + jfFmtRuntime(st.cur * 10000000) + (st.total > 0 ? " / " + jfFmtRuntime(st.total * 10000000) : ""); }
+    var leftEl = $("ip-jf-left");
+    if (leftEl) { leftEl.textContent = st.total > 0 ? ("  \u00b7  " + (st.remaining > 0 ? jfFmtRuntime(st.remaining * 10000000) + " left" : "at end")) : ""; }
+    var endsEl = $("ip-jf-ends");
+    if (endsEl) { endsEl.textContent = st.ends ? ("  \u00b7  Ends at " + localClock(st.ends)) : ""; }
+    var pct = st.total > 0 ? Math.max(0, Math.min(100, (st.cur / st.total) * 100)) : 0;
+    var fill = $("ip-jf-fill");
+    if (fill) { fill.style.width = pct.toFixed(1) + "%"; }
+    var mark = $("ip-jf-mark");
+    if (mark) { mark.style.left = pct.toFixed(1) + "%"; }
+    var hint = $("ip-hint");
+    if (hint) {
+      hint.textContent = st.paused
+        ? "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: resume  \u00b7  DOWN: menu  \u00b7  BACK: close"
+        : "LEFT/RIGHT: -30/+30 s  \u00b7  OK/PLAY: pause  \u00b7  DOWN: menu  \u00b7  BACK: close";
+    }
+  }
+
+  function updateJfInfo() {
+    if (mode !== "jfinfo") { return; }
+    jfInfoUpdateFields(jfInfoState());
+  }
+
+  function jfFetchInfoOverview(it) {
+    if (!it || !it.id || it.overview) { return; }
+    if (jfPlay.overviewId === it.id) { return; }
+    jfPlay.overviewId = it.id;
+    var x = new XMLHttpRequest();
+    x.open("GET", "/api/jellyfin/item?id=" + encodeURIComponent(it.id) + "&t=" + Date.now(), true);
+    x.timeout = 8000;
+    x.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { j = null; }
+      if (x.status === 200 && j && j.ok && j.item && j.item.overview && jfPlay.item && jfPlay.item.id === it.id) {
+        jfPlay.item.overview = j.item.overview;
+        if (mode === "jfinfo") { renderJfInfo(); }
+      }
+    };
+    x.send();
+  }
+
+  function renderJfInfo() {
+    if (mode !== "jfinfo") { return; }
+    var it = jfPlay.item || {};
+    var st = jfInfoState();
+    var now = Math.floor(Date.now() / 1000);
+    var tag = $("ip-tag");
+    tag.textContent = "INFO";
+    tag.className = "iptag";
+    $("infop").className = "";
+    var body = $("ip-body");
+    body.className = "";
+    body.innerHTML = "";
+    var imgURL = it.image || (it.id ? "/api/jellyfin/image?id=" + encodeURIComponent(it.id) + "&type=Primary&max=600" : "");
+    if (imgURL) {
+      var art = el("div", "ip-art hidden"), img = document.createElement("img");
+      img.alt = "";
+      img.onload = function () { infoArtApply(art, img, "ip-art"); };
+      img.onerror = function () { infoArtHide(art); };
+      img.src = imgURL;
+      art.appendChild(img);
+      body.appendChild(art);
+    }
+    body.appendChild(el("div", "ip-title", it.series || it.name || "Jellyfin"));
+    if (it.series) {
+      var sub = "";
+      if (it.season_number || it.episode_number) {
+        sub += (it.season_number ? "S" + p2(num(it.season_number)) : "") + (it.episode_number ? " E" + p2(num(it.episode_number)) : "");
+      }
+      if (it.name) { sub += (sub ? " - " : "") + it.name; }
+      if (sub) { body.appendChild(el("div", "ip-programme", sub)); }
+    } else if (it.season_number || it.episode_number) {
+      var sub2 = (it.season_number ? "S" + p2(num(it.season_number)) : "") + (it.episode_number ? " E" + p2(num(it.episode_number)) : "");
+      if (sub2) { body.appendChild(el("div", "ip-programme", sub2)); }
+    }
+    var m = el("div", "ip-meta");
+    var stEl = el("b", st.paused ? "ip-paused" : "", st.paused ? "Paused" : "Playing");
+    stEl.id = "ip-jf-state";
+    m.appendChild(stEl);
+    var posEl = el("span", "", " " + jfFmtRuntime(st.cur * 10000000) + (st.total > 0 ? " / " + jfFmtRuntime(st.total * 10000000) : ""));
+    posEl.id = "ip-jf-pos";
+    m.appendChild(posEl);
+    if (st.total > 0) {
+      var leftEl = el("span", "", "  \u00b7  " + (st.remaining > 0 ? jfFmtRuntime(st.remaining * 10000000) + " left" : "at end"));
+      leftEl.id = "ip-jf-left";
+      m.appendChild(leftEl);
+      var endsEl = el("span", "", st.ends ? ("  \u00b7  Ends at " + localClock(st.ends)) : "");
+      endsEl.id = "ip-jf-ends";
+      m.appendChild(endsEl);
+    }
+    body.appendChild(m);
+    if (st.total > 0) {
+      var pct = Math.max(0, Math.min(100, (st.cur / st.total) * 100));
+      var bar = el("div", "ip-bar ring");
+      var fill = el("i", "");
+      fill.id = "ip-jf-fill";
+      fill.style.width = pct.toFixed(1) + "%";
+      bar.appendChild(fill);
+      var mark = el("span", "ip-ring-mark");
+      mark.id = "ip-jf-mark";
+      mark.style.left = pct.toFixed(1) + "%";
+      bar.appendChild(mark);
+      body.appendChild(bar);
+    }
+    if (it.overview) {
+      body.appendChild(el("div", "ip-desc jf-desc", it.overview));
+    } else {
+      jfFetchInfoOverview(it);
+    }
+    $("ip-foot").textContent = "HDFR " + (daemon.version || "") + "  \u00b7  JELLYFIN";
+    jfInfoUpdateFields(st);
+    log("jfinfo: render " + (it.series || it.name || "") + " pos=" + Math.round(st.cur) + "/" + Math.round(st.total) + (st.paused ? " paused" : ""));
+  }
+
+  function openJfInfo() {
+    if (!jfPlay.active || !jfPlay.item) { return; }
+    if (mode === "jfinfo") { renderJfInfo(); infoArmTimer(); return; }
+    hideOsd(); hideMsg(); hideTsOsd(); microClose();
+    infoUi.open = true;
+    infoUi.kind = "jellyfin";
+    infoUi.view = 0;
+    infoUi.note = "";
+    infoUi.seq++;
+    mode = "jfinfo";
+    $("infop").className = "";
+    renderJfInfo();
+    infoArmTimer();
+    infoStartTick();
+    log("jfinfo: open " + (jfPlay.item.series || jfPlay.item.name || ""));
+  }
+
+  function jfTogglePause() {
+    if (!jfPlay.active) { return; }
+    jfSeekUnmute();
+    if (jfPlay.seekTarget !== null && jfPlay.seekTarget !== undefined) {
+      var tgt = jfPlay.seekTarget;
+      if (jfPlay.seekTimer) { clearTimeout(jfPlay.seekTimer); jfPlay.seekTimer = null; }
+      jfPlay.seekTarget = null;
+      if (jfPlay.hls) {
+        var hv = $("jfvideo");
+        if (hv) {
+          try { hv.currentTime = tgt; } catch (e) { }
+          try { hv.play(); } catch (e) { }
+        }
+        jfPlay.lastCur = tgt;
+        jfPlay.paused = false;
+        jfPlay.pausedAt = 0;
+        log("jf: seek+play hls " + Math.round(tgt * 10) / 10);
+      } else {
+        try { call("Ag_vod_seek", [Math.floor(tgt)]); } catch (e) { }
+        jfPlay.lastCur = tgt;
+        jfPlay.paused = false;
+        jfPlay.pausedAt = 0;
+        setTimeout(function () {
+          if (jfPlay.active) { try { call("Ag_vod_resume", []); } catch (e) { } }
+        }, 300);
+        log("jf: seek+play native " + Math.floor(tgt));
+      }
+      if (mode === "jfinfo") { closeInfo(); }
+      return;
+    }
+    var st = jfInfoState();
+    if (st.paused) {
+      if (jfPlay.hls) {
+        var v = $("jfvideo");
+        if (v) { try { v.play(); } catch (e) { } }
+      } else {
+        try { call("Ag_vod_resume", []); } catch (e) { }
+      }
+      jfPlay.paused = false;
+      jfPlay.pausedAt = 0;
+      if (mode === "jfinfo") { closeInfo(); }
+      return;
+    }
+    if (jfPlay.hls) {
+      var v2 = $("jfvideo");
+      if (v2) { try { v2.pause(); } catch (e) { } }
+    } else {
+      try { call("Ag_vod_pause", []); } catch (e) { }
+    }
+    jfPlay.paused = true;
+    jfPlay.pausedAt = Math.floor(Date.now() / 1000);
+    if (mode === "jfinfo") { renderJfInfo(); infoArmTimer(); }
+    else { openJfInfo(); }
+  }
+
+  function jfSeekUnmute() {
+    jfPlay.seekSeq++;
+    if (jfPlay.seekUnmuteTimer) { clearTimeout(jfPlay.seekUnmuteTimer); jfPlay.seekUnmuteTimer = null; }
+    if (jfPlay.seekHlsMutedPrev !== null && jfPlay.seekHlsMutedPrev !== undefined) {
+      var hv = $("jfvideo");
+      if (hv) { try { hv.muted = !!jfPlay.seekHlsMutedPrev; } catch (e) { } }
+      jfPlay.seekHlsMutedPrev = null;
+    }
+    if (jfPlay.seekMutePrev !== null && jfPlay.seekMutePrev !== undefined) {
+      playerMuteRestore(jfPlay.seekMutePrev);
+      jfPlay.seekMutePrev = null;
+    }
+  }
+
+  function jfSeekBy(delta) {
+    if (!jfPlay.active) { return; }
+    var hv = jfPlay.hls ? $("jfvideo") : null;
+    if (jfPlay.hls && !hv) { return; }
+    var cur = 0, tot = 0;
+    if (jfPlay.hls) {
+      cur = num(hv.currentTime) || 0;
+      tot = num(hv.duration) || 0;
+    } else {
+      try {
+        cur = num(call("Ag_vod_getCurrentTime", []));
+        tot = num(call("Ag_vod_getTotalTime", []));
+      } catch (e) { }
+      if (cur < 0) { cur = num(jfPlay.lastCur) || 0; }
+      if (!(tot > 0)) { tot = num(jfPlay.total) || 0; }
+    }
+    if (!(tot > 0)) { return; }
+    if (!jfPlay.paused) {
+      if (jfPlay.hls) { try { hv.pause(); } catch (e) { } }
+      else { try { call("Ag_vod_pause", []); } catch (e) { } }
+      jfPlay.paused = true;
+      jfPlay.pausedAt = Math.floor(Date.now() / 1000);
+      log("jf: seek pause " + (jfPlay.hls ? "hls" : "native") + " at " + Math.round(cur * 10) / 10);
+    }
+    var base = (jfPlay.seekTarget !== null && jfPlay.seekTarget !== undefined) ? jfPlay.seekTarget : cur;
+    var target = Math.max(0, Math.min(tot - 1, base + delta));
+    jfPlay.seekTarget = target;
+    if (jfPlay.seekTimer) { clearTimeout(jfPlay.seekTimer); }
+    var gen = jfPlay.gen;
+    jfPlay.seekTimer = setTimeout(function () { jfSeekCommit(gen); }, 500);
+    if (mode === "jfinfo") { updateJfInfo(); infoArmTimer(); }
+    else { openJfInfo(); }
+    log("jf: seek pending " + Math.round(target * 10) / 10 + " (delta " + delta + ", base " + Math.round(base * 10) / 10 + ")");
+  }
+
+  function jfHlsSeekRefresh(gen, target, seq, tries) {
+    if (!jfPlay.active || jfPlay.gen !== gen || !jfPlay.hls || jfPlay.seekSeq !== seq) { return; }
+    var v = $("jfvideo");
+    if (!v) { jfSeekUnmute(); return; }
+    tries = tries || 0;
+    var cur = num(v.currentTime) || 0;
+    var bufAt = false;
+    try {
+      for (var bi = 0; bi < v.buffered.length; bi++) {
+        if (target >= v.buffered.start(bi) - 0.5 && target <= v.buffered.end(bi) + 0.5) { bufAt = true; break; }
+      }
+    } catch (e) { }
+    var ready = (v.readyState >= 2) && (Math.abs(cur - target) <= 2) && bufAt;
+    if (!ready && tries < 60) {
+      if (tries === 0 || tries % 10 === 0) {
+        log("jf: hls seek wait t=" + Math.round(target) + " cur=" + Math.round(cur * 10) / 10 + " seeking=" + (v.seeking ? 1 : 0) + " rs=" + v.readyState + " buf=" + (bufAt ? 1 : 0) + " try=" + tries);
+      }
+      setTimeout(function () { jfHlsSeekRefresh(gen, target, seq, tries + 1); }, 100);
+      return;
+    }
+    log("jf: hls seek start refresh t=" + Math.round(target) + " cur=" + Math.round(cur * 10) / 10 + " ready=" + (ready ? 1 : 0) + " rs=" + v.readyState + " try=" + tries);
+    try { v.pause(); } catch (e) { }
+    try { v.muted = true; } catch (e) { }
+    var started = false;
+    function step(n) {
+      if (!jfPlay.active || jfPlay.gen !== gen || !jfPlay.hls || jfPlay.seekSeq !== seq) { return; }
+      var vv = $("jfvideo");
+      if (!vv) { jfSeekUnmute(); return; }
+      var nowCur = num(vv.currentTime) || 0;
+      var moved = (!vv.paused) && (nowCur > cur + 0.03 || vv.readyState >= 3);
+      if (!moved && n < 40) {
+        try {
+          vv.muted = true;
+          var p = vv.play();
+          if (p && typeof p.catch === "function") { p.catch(function (err) { log("jf: hls seek play rejected " + (err && err.name ? err.name : err)); }); }
+        } catch (e) { }
+        setTimeout(function () { step(n + 1); }, 100);
+        return;
+      }
+      if (started) { return; }
+      started = true;
+      log("jf: hls seek playing cur=" + Math.round(nowCur * 10) / 10 + " tries=" + n);
+      setTimeout(function () {
+        if (!jfPlay.active || jfPlay.gen !== gen || !jfPlay.hls || jfPlay.seekSeq !== seq) { return; }
+        var v2 = $("jfvideo");
+        if (v2) { try { v2.pause(); } catch (e) { } }
+        jfPlay.paused = true;
+        jfPlay.lastCur = v2 ? num(v2.currentTime) : target;
+        log("jf: hls seek re-paused at " + Math.round(jfPlay.lastCur * 10) / 10);
+        jfSeekUnmute();
+        if (mode === "jfinfo") { updateJfInfo(); }
+      }, 350);
+    }
+    try {
+      v.muted = true;
+      var p0 = v.play();
+      if (p0 && typeof p0.catch === "function") { p0.catch(function (err) { log("jf: hls seek play rejected " + (err && err.name ? err.name : err)); }); }
+    } catch (e) { }
+    setTimeout(function () { step(0); }, 120);
+  }
+
+  function jfSeekCommit(gen) {
+    jfPlay.seekTimer = null;
+    if (!jfPlay.active || jfPlay.gen !== gen) { return; }
+    var target = jfPlay.seekTarget;
+    if (target === null || target === undefined) { return; }
+    jfPlay.seekTarget = null;
+    jfSeekUnmute();
+    if (jfPlay.hls) {
+      var hv = $("jfvideo");
+      if (hv) {
+        try { if (!hv.paused) { hv.pause(); } } catch (e) { }
+        jfPlay.seekHlsMutedPrev = !!hv.muted;
+        try { hv.muted = true; } catch (e) { }
+        try { hv.currentTime = target; } catch (e) { }
+      }
+      jfPlay.seekMutePrev = playerMuteSave();
+      jfPlay.lastCur = target;
+      jfPlay.paused = true;
+      var seq = ++jfPlay.seekSeq;
+      log("jf: seek hls " + Math.round(target * 10) / 10 + " (waiting for data)");
+      jfPlay.seekUnmuteTimer = setTimeout(function () {
+        if (jfPlay.active && jfPlay.gen === gen && jfPlay.seekSeq === seq) {
+          var v3 = $("jfvideo");
+          if (v3) { try { v3.pause(); } catch (e) { } }
+          log("jf: hls seek safety pause");
+        }
+        jfSeekUnmute();
+        if (mode === "jfinfo") { updateJfInfo(); }
+      }, 9000);
+      jfHlsSeekRefresh(gen, target, seq, 0);
+    } else {
+      var mutePrev = playerMuteSave();
+      jfPlay.seekMutePrev = mutePrev;
+      var r = -1;
+      try { r = call("Ag_vod_seek", [Math.floor(target)]); } catch (e) { }
+      jfPlay.lastCur = Math.floor(target);
+      jfPlay.paused = true;
+      log("jf: seek native " + Math.floor(target) + " r=" + r + " (brief play, muted " + mutePrev + ")");
+      jfPlay.seekUnmuteTimer = setTimeout(function () {
+        jfPlay.seekUnmuteTimer = null;
+        if (jfPlay.active && jfPlay.gen === gen) {
+          var st = -1;
+          try { st = num(call("Ag_vod_getStatus", [])); } catch (e) { }
+          try { call("Ag_vod_pause", []); } catch (e) { }
+          jfPlay.paused = true;
+          log("jf: seek native re-paused after brief play (status " + st + ")");
+        }
+        jfSeekUnmute();
+        if (mode === "jfinfo") { updateJfInfo(); }
+      }, 400);
+      setTimeout(function () {
+        if (!jfPlay.active || jfPlay.gen !== gen) { return; }
+        try { call("Ag_vod_resume", []); } catch (e) { }
+      }, 80);
+    }
+    if (mode === "jfinfo") { updateJfInfo(); }
+  }
+
+  function jfInfoKey(kc) {
+    if (kc === K.BACK || kc === K.EXIT) { closeInfo(); return; }
+    if (kc === K.DOWN) { closeInfo(); microOpen(); return; }
+    if (kc === K.OK || kc === K.PLAY) { jfTogglePause(); return; }
+    if (kc === K.LEFT) { jfSeekBy(-30); return; }
+    if (kc === K.RIGHT) { jfSeekBy(30); return; }
+    if (kc === K.UP || kc === K.INFO) { infoArmTimer(); return; }
+    if (kc === K.STOP) { closeInfo(); jfStopPlay("jf"); return; }
+    if (kc === K.MENU) { closeInfo(); jfStopPlay("menu"); return; }
+    if (kc === K.GUIDE) { closeInfo(); jfStopPlay("guide"); return; }
+    if (kc === K.APPS) { closeInfo(); jfStopPlay("recs"); return; }
+    return;
+  }
+
+  function jfMicroActivate() {
+    var list = microItems();
+    var it = list[microUi.sel] || list[list.length - 1];
+    var dests = { guide: "guide", recs: "recs", sched: "sched", iptv: "iptv", jellyfin: "jf", settings: "menu", weather: "weather" };
+    var dest = (it && dests[it.id]) || "jf";
+    microClose();
+    log("jf micro: activate " + (it ? it.label : dest));
+    jfStopPlay(dest);
+  }
+
+  function jfStopPlay(dest) {
+    microClose();
+    if (infoUi.open && infoUi.kind === "jellyfin") { closeInfo(); }
+    jfSeekUnmute();
+    var stopItem = jfPlay.item;
+    var stopCur = 0;
+    var stopTot = 0;
+    var wasHls = !!jfPlay.hls;
+    if (wasHls) {
+      var hv = $("jfvideo");
+      if (hv) {
+        stopCur = num(hv.currentTime) || 0;
+        stopTot = num(hv.duration) || 0;
+      }
+    } else {
+      stopCur = num(jfPlay.lastCur) || 0;
+      stopTot = num(jfPlay.total) || 0;
+      try {
+        var cc = num(call("Ag_vod_getCurrentTime", []));
+        if (cc > stopCur) { stopCur = cc; }
+      } catch (e) { }
+      try {
+        var tt = num(call("Ag_vod_getTotalTime", []));
+        if (tt > 0) { stopTot = tt; }
+      } catch (e) { }
+    }
+    if (stopCur > 0) { jfReportProgress(stopItem, stopCur, stopTot); }
+    if (jfPlay.seekTimer) { clearTimeout(jfPlay.seekTimer); jfPlay.seekTimer = null; }
+    jfPlay.seekTarget = null;
+    jfPlay.gen++;
+    if (jfPlay.timer) { clearInterval(jfPlay.timer); jfPlay.timer = null; }
+    jfPlay.active = false;
+    jfPlay.starting = false;
+    var stopToken = jfPlay.token || "";
+    jfPlay.token = "";
+    jfPlay.hls = false;
+    if (wasHls) {
+      if (jfPlay.hlsObj) { try { jfPlay.hlsObj.destroy(); } catch (e) { } jfPlay.hlsObj = null; }
+      var hv2 = $("jfvideo");
+      if (hv2) {
+        hv2.onerror = null;
+        try { hv2.pause(); hv2.removeAttribute("src"); hv2.load(); } catch (e) { }
+      }
+      if ($("jfvideo-wrap")) { $("jfvideo-wrap").className = "hidden"; }
+      iptvVideoBodyClass(false);
+      if (stopToken) {
+        try {
+          var sx = new XMLHttpRequest();
+          sx.open("POST", "/api/jellyfin/hls/" + encodeURIComponent(stopToken) + "?stop=1", true);
+          sx.timeout = 10000;
+          sx.send();
+        } catch (e) { }
+      }
+    } else {
+      if (jfPlay.hlsObj) { try { jfPlay.hlsObj.destroy(); } catch (e) { } jfPlay.hlsObj = null; }
+      try { call("Ag_vod_close", []); } catch (e) { }
+    }
+    var lcn = jfPlay.lcn || lastLcn || 7;
+    setTimeout(function () {
+      try { call("Ag_dvb_stop", [0]); } catch (e) { }
+      setTimeout(function () {
+        mode = "live";
+        if (typeof tune === "function") { tune(lcn, "jf"); }
+        if (dest && dest !== "jf") {
+          setTimeout(function () {
+            if (dest === "menu") { closeJellyfin(true); openMenu(); return; }
+            if (dest === "guide") { closeJellyfin(true); openGuide(); return; }
+            if (dest === "recs") { closeJellyfin(true); openRecs(); return; }
+            if (dest === "sched") { closeJellyfin(true); openRecs(); openScheduler(); return; }
+            if (dest === "iptv") { closeJellyfin(true); openIPTV(); return; }
+            if (dest === "weather") { closeJellyfin(true); openWeatherDetails(); return; }
+          }, 1500);
+          return;
+        }
+        $("jf").className = "";
+        mode = "jf";
+        renderJf();
+      }, 1000);
+    }, 1500);
+  }
+
+  function jfPlayKey(kc) {
+    if (jfPlay.starting) {
+      if (kc === K.BACK || kc === K.EXIT || kc === K.STOP) {
+        jfStopPlay("jf");
+      }
+      return;
+    }
+    if (microUi.open) {
+      if (kc === K.LEFT) { microMove(-1); return; }
+      if (kc === K.RIGHT) { microMove(1); return; }
+      if (kc === K.OK) { jfMicroActivate(); return; }
+      if (kc === K.DOWN || kc === K.UP || kc === K.BACK || kc === K.EXIT) { microClose(); return; }
+      if (kc === K.STOP) { microClose(); jfStopPlay("jf"); return; }
+      if (kc === K.INFO) { microClose(); openJfInfo(); return; }
+      if (kc === K.PLAY) { jfTogglePause(); return; }
+      return;
+    }
+    if (kc === K.OK || kc === K.PLAY) { jfTogglePause(); return; }
+    if (kc === K.UP) { openJfInfo(); return; }
+    if (kc === K.DOWN) { microOpen(); return; }
+    if (kc === K.INFO) { openJfInfo(); return; }
+    if (kc === K.LEFT) { jfSeekBy(-30); return; }
+    if (kc === K.RIGHT) { jfSeekBy(30); return; }
+    if (kc === K.BACK || kc === K.EXIT || kc === K.STOP) { jfStopPlay("jf"); return; }
+    if (kc === K.MENU) { jfStopPlay("menu"); return; }
   }
 
   /* ---------- micro menu: bottom strip on live TV (DOWN toggles) ---------- */
 
   var microUi = { open: false, sel: 0, timer: null };
-  var MICRO_ITEMS = [
-    { label: "Guide", act: function () { openGuide(); } },
-    { label: "Recordings", act: function () { openRecs(); } },
-    { label: "Scheduler", act: function () { openRecs(); openScheduler(); } },
-    { label: "Internet TV", act: function () { openIPTV(); } },
-    { label: "Settings", act: function () { openMenu(); } }
-  ];
+
+  function microItems() {
+    var list = [
+      { id: "guide", label: "Guide", act: function () { openGuide(); } },
+      { id: "recs", label: "Recordings", act: function () { openRecs(); } },
+      { id: "sched", label: "Scheduler", act: function () { openRecs(); openScheduler(); } },
+      { id: "iptv", label: "Internet TV", act: function () { openIPTV(); } },
+      { id: "jellyfin", label: "Jellyfin", act: function () { openJellyfin(); } }
+    ];
+    if (weatherAvailable()) {
+      list.push({ id: "weather", label: weatherLine(), act: openWeatherDetails });
+    }
+    list.push({ id: "settings", label: "Settings", act: function () { openMenu(); } });
+    return list;
+  }
 
   function microRefresh() {
     var d = new Date();
@@ -9166,9 +12356,15 @@
     var mons = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     if ($("micro-date")) { $("micro-date").textContent = days[d.getDay()] + " " + mons[d.getMonth()] + " " + d.getDate(); }
     if ($("micro-time")) { $("micro-time").textContent = p2(d.getHours()) + ":" + p2(d.getMinutes()); }
+    microClamp();
     var items = document.querySelectorAll("#micro .miitem");
+    var vi = 0;
     for (var i = 0; i < items.length; i++) {
-      items[i].className = "miitem" + (i === microUi.sel ? " sel" : "");
+      var cls = items[i].className || "";
+      if (cls.indexOf("hidden") >= 0) { continue; }
+      var base = items[i].id === "mi-weather" ? "miitem miweather" : "miitem";
+      items[i].className = base + (vi === microUi.sel ? " sel" : "");
+      vi++;
     }
   }
 
@@ -9197,32 +12393,37 @@
   }
 
   function microMove(d) {
-    microUi.sel = (microUi.sel + d + MICRO_ITEMS.length) % MICRO_ITEMS.length;
+    var items = microItems();
+    microUi.sel = (microUi.sel + d + items.length) % items.length;
     microRefresh();
-    log("micro: sel=" + microUi.sel + " " + MICRO_ITEMS[microUi.sel].label);
-  }
-
-  function pbMicroActivate() {
-    var sel = microUi.sel;
-    var labels = ["guide", "recs", "sched", "iptv", "menu"];
-    var dest = labels[sel] || "recs";
-    microClose();
-    log("play micro: activate " + (MICRO_ITEMS[sel] ? MICRO_ITEMS[sel].label : dest));
-    finishPlayback("micro", dest);
+    log("micro: sel=" + microUi.sel + " " + items[microUi.sel].label);
   }
 
   function microActivate() {
-    var it = MICRO_ITEMS[microUi.sel];
+    var items = microItems();
+    var it = items[microUi.sel];
     if (!it) { return; }
     log("micro: activate " + it.label);
     microClose();
     it.act();
   }
 
+  function pbMicroActivate() {
+    var list = microItems();
+    var sel = microUi.sel;
+    var it = list[sel] || list[list.length - 1];
+    if (it && it.id === "weather") { microClose(); openWeatherDetails(); return; }
+    var dests = { guide: "guide", recs: "recs", sched: "sched", iptv: "iptv", settings: "menu" };
+    var dest = (it && dests[it.id]) || "recs";
+    microClose();
+    log("play micro: activate " + (it ? it.label : dest));
+    finishPlayback("micro", dest);
+  }
+
   /* ---------- HDMI-CEC bridge (opt-in, config key "cec") ---------------- */
 
   var cecUi = { started: false, ready: false, timer: null, last: "", keys: 0, frames: 0, phys: "", err: "", initAt: 0, powerReplies: 0, recent: [], active: false, last8FAt: 0, same8FReplies: 0, otherPa: "", physTimer: null, pendingRoute: "" };
-  var CEC_KEYMAP = { "00": K.OK, "01": K.UP, "02": K.DOWN, "03": K.LEFT, "04": K.RIGHT, "0D": K.BACK };
+  var CEC_KEYMAP = { "00": K.OK, "01": K.UP, "02": K.DOWN, "03": K.LEFT, "04": K.RIGHT, "0D": K.BACK, "20": K.CHUP, "21": K.CHDOWN, "30": K.CHUP, "31": K.CHDOWN };
 
   function cecParsePhysical() {
     try {
@@ -9480,6 +12681,10 @@
       if (same) { cecUi.same8FReplies = (cecUi.same8FReplies || 0) + 1; }
       return;
     }
+    cecHandleUserControl(u);
+  }
+
+  function cecHandleUserControl(u) {
     if (u.length >= 4 && u.slice(0, 2) === "44") {
       var op = u.slice(2, 4);
       var k = CEC_KEYMAP[op];
@@ -9487,10 +12692,12 @@
         cecUi.keys++;
         log("cec: key " + u + " -> " + op);
         if (mode !== "boot" && mode !== "error") { handle(k); }
+        return k;
       } else {
         log("cec: unmapped " + u);
       }
     }
+    return -1;
   }
 
   function cecEnsure() {
@@ -9541,6 +12748,7 @@
         log("info: view=1 (INFO closes)");
         return;
       }
+      if (kc === K.DOWN && !infoUi.view) { closeInfo(); return; }
       if (ts.active && ts.mode !== "off" && (kc === K.LEFT || kc === K.RIGHT)) {
         tsSeekBy(kc === K.LEFT ? -30 : 30);
         return;
@@ -9602,6 +12810,7 @@
         if (kc === K.OK) { pbMicroActivate(); return; }
         if (kc === K.DOWN || kc === K.UP) { microClose(); return; }
         if (kc === K.BACK || kc === K.EXIT) { microClose(); return; }
+        if (kc === K.STOP) { microClose(); finishPlayback("key"); return; }
         if (kc === K.MENU) { microClose(); finishPlayback("menu", "menu"); return; }
         if (kc === K.GUIDE) { microClose(); finishPlayback("micro", "guide"); return; }
         if (kc === K.APPS) { microClose(); finishPlayback("micro", "recs"); return; }
@@ -9617,8 +12826,9 @@
       if (kc === K.DOWN) { microToggle(); return; }
       if (kc === K.STOP) { finishPlayback("key"); return; }
       if (kc === K.BACK || kc === K.EXIT) {
-        if (pb.mode === "paused") { hideTsOsd(); log("play: back while paused (window stays hidden)"); return; }
-        finishPlayback("key"); return;
+        if (pb.mode === "paused") { hideTsOsd(); log("play: back while paused -> exit"); }
+        finishPlayback("key");
+        return;
       }
       if (kc === K.MENU) { finishPlayback("menu", "menu"); return; }
       return;
@@ -9681,6 +12891,8 @@
         if (kc === K.MENU) { closeRecs(true); openMenu(); return; }
         return;
       }
+      if (kc === K.CHUP) { schedPage(-1); return; }
+      if (kc === K.CHDOWN) { schedPage(1); return; }
       var sgrid = (schedUi.view === "grid");
       if (kc === K.UP) {
         if (sgrid && schedUi.sel < schedGridCols()) {
@@ -9736,6 +12948,8 @@
           showMove(-1); return;
         }
         if (kc === K.DOWN) { showMove(1); return; }
+        if (kc === K.CHUP) { showPage(-1); return; }
+        if (kc === K.CHDOWN) { showPage(1); return; }
         if (kc === K.OK) { openRecDetail(recUi.showEps[recUi.showSel], "show"); return; }
         if (kc === K.BACK || kc === K.EXIT) { closeShowPage(); return; }
         if (kc === K.APPS) { openScheduler(); return; }
@@ -9756,17 +12970,123 @@
       if (kc === K.DOWN) { if (grid) { recsGridMove(0, 1); } else { recsMove(1); } return; }
       if (kc === K.LEFT) { if (grid) { recsGridMove(-1, 0); } return; }
       if (kc === K.RIGHT) { if (grid) { recsGridMove(1, 0); } return; }
+      if (kc === K.CHUP) { recsPage(-1); return; }
+      if (kc === K.CHDOWN) { recsPage(1); return; }
       if (kc === K.OK) { recsOpenSelected(); return; }
       if (kc === K.BACK || kc === K.EXIT) { closeRecs(); return; }
       if (kc === K.APPS) { openScheduler(); return; }
       if (kc === K.MENU) { closeRecs(true); openMenu(); return; }
       return;
     }
+    if (mode === "jfinfo") { jfInfoKey(kc); return; }
+    if (mode === "jfplay") { jfPlayKey(kc); return; }
+    if (mode === "jf") {
+      var jfFr = jfCurFrame();
+      if (jfFr && jfFr.kind === "movie") {
+        if (kc === K.LEFT) { jfMovieFocusMove(-1); return; }
+        if (kc === K.RIGHT) { jfMovieFocusMove(1); return; }
+        if (kc === K.UP) { jfMovieAudioMove(-1); return; }
+        if (kc === K.DOWN) { jfMovieAudioMove(1); return; }
+        if (kc === K.OK) { jfMoviePressSelected(); return; }
+        if (kc === K.PLAY || kc === K.GREEN) { jfMovieAction("play"); return; }
+        if (kc === K.YELLOW) { jfMovieAction("resume"); return; }
+        if (kc === K.RED) { jfMovieAction("played"); return; }
+        if (kc === K.BLUE) { jfMovieAction("fav"); return; }
+        if (kc === K.BACK || kc === K.EXIT) { jfBack(); return; }
+        if (kc === K.MENU) { closeJellyfin(true); openMenu(); return; }
+        if (kc === K.GUIDE) { closeJellyfin(true); openGuide(); return; }
+        if (kc === K.APPS) { closeJellyfin(true); openRecs(); return; }
+        return;
+      }
+      if (jfFr && jfFr.kind === "show") {
+        if (kc === K.MENU) { closeJellyfin(true); openMenu(); return; }
+        if (kc === K.GUIDE) { closeJellyfin(true); openGuide(); return; }
+        if (kc === K.APPS) { closeJellyfin(true); openRecs(); return; }
+        if (jfUi.showFocus === "next" && jfFr.nextup) {
+          if (kc === K.LEFT) { jfShowBtnMove(-1); return; }
+          if (kc === K.RIGHT) { jfShowBtnMove(1); return; }
+          if (kc === K.OK) { jfShowActivate(); return; }
+          if (kc === K.DOWN) { jfUi.showFocus = "seasons"; renderJf(); return; }
+          if (kc === K.PLAY || kc === K.GREEN) { jfEpDoAction(jfFr.nextup, "play"); return; }
+          if (kc === K.YELLOW) { jfEpDoAction(jfFr.nextup, "resume"); return; }
+          if (kc === K.RED) { jfEpDoAction(jfFr.nextup, "played"); return; }
+          if (kc === K.BLUE) { jfEpDoAction(jfFr.nextup, "fav"); return; }
+          if (kc === K.BACK || kc === K.EXIT) { jfBack(); return; }
+          return;
+        }
+        if (kc === K.CHUP) { jfShowMove(-5); return; }
+        if (kc === K.CHDOWN) { jfShowMove(5); return; }
+        if (kc === K.UP) {
+          if (jfFr.nextup) { jfUi.showFocus = "next"; jfUi.btn = 0; renderJf(); return; }
+          jfShowMove(-1); return;
+        }
+        if (kc === K.LEFT) { jfShowMove(-1); return; }
+        if (kc === K.RIGHT || kc === K.DOWN) { jfShowMove(1); return; }
+        if (kc === K.OK) { jfShowActivate(); return; }
+        if (kc === K.BACK || kc === K.EXIT) { jfBack(); return; }
+        return;
+      }
+      if (jfFr && jfFr.kind === "episodes") {
+        if (kc === K.CHUP) { jfEpPage(-1); return; }
+        if (kc === K.CHDOWN) { jfEpPage(1); return; }
+        if (kc === K.UP) { jfEpMove(-1); return; }
+        if (kc === K.DOWN) { jfEpMove(1); return; }
+        if (kc === K.LEFT) { jfEpFocusMove(-1); return; }
+        if (kc === K.RIGHT) { jfEpFocusMove(1); return; }
+        if (kc === K.OK) { jfEpPressSelected(); return; }
+        if (kc === K.PLAY) { var epP = jfEpSelected(); if (epP) { jfEpPlay(epP, false); } return; }
+        if (kc === K.GREEN) { var epG = jfEpSelected(); if (epG) { jfEpPlay(epG, false); } return; }
+        if (kc === K.YELLOW) { var epY = jfEpSelected(); if (epY) { jfEpPlay(epY, true); } return; }
+        if (kc === K.RED) { var epR = jfEpSelected(); if (epR) { jfEpTogglePlayed(epR); } return; }
+        if (kc === K.BLUE) { var epB = jfEpSelected(); if (epB) { jfEpToggleFavourite(epB); } return; }
+        if (kc === K.BACK || kc === K.EXIT) { jfBack(); return; }
+        if (kc === K.MENU) { closeJellyfin(true); openMenu(); return; }
+        if (kc === K.GUIDE) { closeJellyfin(true); openGuide(); return; }
+        if (kc === K.APPS) { closeJellyfin(true); openRecs(); return; }
+        return;
+      }
+      if (jfUi.focus === "opts" && jfOptionsEnabled()) {
+        if (kc === K.UP) { jfOptMove(-1); return; }
+        if (kc === K.DOWN) { jfOptMove(1); return; }
+        if (kc === K.OK) { jfOptCycle(); return; }
+        if (kc === K.RIGHT || kc === K.BACK || kc === K.EXIT) {
+          jfUi.focus = "list";
+          jfUi.opt = 0;
+          renderJf();
+          return;
+        }
+        if (kc === K.MENU) { jfUi.focus = "list"; closeJellyfin(true); openMenu(); return; }
+        if (kc === K.GUIDE) { jfUi.focus = "list"; closeJellyfin(true); openGuide(); return; }
+        if (kc === K.APPS) { jfUi.focus = "list"; closeJellyfin(true); openRecs(); return; }
+        return;
+      }
+      if (kc === K.LEFT) {
+        if (jfOptionsEnabled() && (jfListView() || (jfUi.sel % jfGridCols()) === 0)) {
+          jfUi.focus = "opts";
+          jfUi.opt = 0;
+          renderJf();
+          return;
+        }
+        jfMove(-1, 0);
+        return;
+      }
+      if (kc === K.RIGHT) { jfMove(1, 0); return; }
+      if (kc === K.UP) { jfMove(0, -1); return; }
+      if (kc === K.DOWN) { jfMove(0, 1); return; }
+      if (kc === K.CHUP) { jfPage(-1); return; }
+      if (kc === K.CHDOWN) { jfPage(1); return; }
+      if (kc === K.OK) { jfActivate(); return; }
+      if (kc === K.BACK || kc === K.EXIT) { jfBack(); return; }
+      if (kc === K.MENU) { closeJellyfin(true); openMenu(); return; }
+      if (kc === K.GUIDE) { closeJellyfin(true); openGuide(); return; }
+      if (kc === K.APPS) { closeJellyfin(true); openRecs(); return; }
+      return;
+    }
     if (mode === "guide") {
       if (kc === K.UP) { guideMoveRow(-1); return; }
       if (kc === K.DOWN) { guideMoveRow(1); return; }
-      if (kc === K.CHUP) { guideMoveRow(G_VIS); return; }
-      if (kc === K.CHDOWN) { guideMoveRow(-G_VIS); return; }
+      if (kc === K.CHUP) { guideMoveRow(-G_VIS); return; }
+      if (kc === K.CHDOWN) { guideMoveRow(G_VIS); return; }
       if (kc === K.LEFT) { guideScroll(-1); return; }
       if (kc === K.RIGHT) { guideScroll(1); return; }
       if (kc === K.OK) { openProgPop(); return; }
@@ -9775,8 +13095,9 @@
       return;
     }
     if (mode === "gpop") {
-      if (kc === K.UP || kc === K.LEFT) { gd.act = (gd.act - 1 + 3) % 3; gd.note = ""; renderProgPop(); return; }
-      if (kc === K.DOWN || kc === K.RIGHT) { gd.act = (gd.act + 1) % 3; gd.note = ""; renderProgPop(); return; }
+      var gn = (gd.acts && gd.acts.length) ? gd.acts.length : 3;
+      if (kc === K.UP || kc === K.LEFT) { gd.act = (gd.act - 1 + gn) % gn; gd.note = ""; renderProgPop(); return; }
+      if (kc === K.DOWN || kc === K.RIGHT) { gd.act = (gd.act + 1) % gn; gd.note = ""; renderProgPop(); return; }
       if (kc === K.OK) { activateProgPop(); return; }
       if (kc === K.BACK || kc === K.EXIT) { closeProgPop(); return; }
       if (kc === K.GUIDE) { closeGuide(); return; }
@@ -9793,7 +13114,8 @@
     if (mode === "chpick") {
       if (kc === K.LEFT) { cpMove(-1); return; }
       if (kc === K.RIGHT) { cpMove(1); return; }
-      if (kc === K.UP) { cpClose(); return; }
+      if (kc === K.UP) { cpClose(); openInfo(); return; }
+      if (kc === K.DOWN) { cpClose(); return; }
       if (kc === K.OK) { cpTune(); return; }
       if (kc === K.BACK || kc === K.EXIT) { cpClose(); return; }
       if (kc === K.MENU) { cpClose(true); openMenu(); return; }
@@ -9866,6 +13188,22 @@
       return;
     }
 
+    if (mode === "weather") {
+      if (kc === K.BACK || kc === K.EXIT || kc === K.MENU || kc === K.OK || kc === K.INFO) {
+        hideModal();
+        mode = weatherUi.prev || "live";
+      }
+      return;
+    }
+
+    if (mode === "weatherloc") {
+      if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { hideModal(); mode = "menu"; buildMenu(); return; }
+      if (kc === K.UP || kc === K.CHUP) { weatherLocSel = (weatherLocSel - 1 + weatherLocChoices.length) % weatherLocChoices.length; renderWeatherLocation(); return; }
+      if (kc === K.DOWN || kc === K.CHDOWN) { weatherLocSel = (weatherLocSel + 1) % weatherLocChoices.length; renderWeatherLocation(); return; }
+      if (kc === K.OK) { pickWeatherLocation(); return; }
+      return;
+    }
+
     if (mode === "recpre" || mode === "recpost") {
       if (kc === K.BACK || kc === K.EXIT || kc === K.MENU) { hideModal(); mode = "menu"; buildMenu(); return; }
       if (kc === K.UP || kc === K.CHUP) { padSel = (padSel - 1 + recPads.length) % recPads.length; renderPad(); return; }
@@ -9926,7 +13264,7 @@
         if (kc === K.OK) { iptvOptCycle(); return; }
         if (kc === K.DOWN || kc === K.BACK || kc === K.EXIT) { iptvUi.focus = "list"; renderIptvOpts(); renderIptvFoot(); log("iptv: focus list"); return; }
         if (kc === K.APPS) { closeIPTV(); openRecs(); return; }
-        if (kc === K.GUIDE) { closeIPTV(); openGuide(); return; }
+        if (kc === K.GUIDE) { if (!iptvOpenGuideIfAvailable("iptv")) { closeIPTV(); openGuide(); } return; }
         if (kc === K.MENU) { closeIPTV(); openMenu(); return; }
         return;
       }
@@ -9938,7 +13276,7 @@
         if (kc === K.OK) { iptvOpenSelected(); return; }
         if (kc === K.BACK || kc === K.EXIT) { closeIPTV(); return; }
         if (kc === K.MENU) { closeIPTV(); openMenu(); return; }
-        if (kc === K.GUIDE) { closeIPTV(); openGuide(); return; }
+        if (kc === K.GUIDE) { if (!iptvOpenGuideIfAvailable("iptv")) { closeIPTV(); openGuide(); } return; }
         if (kc === K.APPS) { closeIPTV(); openRecs(); return; }
         return;
       }
@@ -9949,7 +13287,7 @@
         if (kc === K.OK) { iptvRetryCurrent(); return; }
         if (kc === K.BACK || kc === K.EXIT) { iptvBack(); return; }
         if (kc === K.MENU) { closeIPTV(); openMenu(); return; }
-        if (kc === K.GUIDE) { closeIPTV(); openGuide(); return; }
+        if (kc === K.GUIDE) { if (!iptvOpenGuideIfAvailable("iptv")) { closeIPTV(); openGuide(); } return; }
         if (kc === K.APPS) { closeIPTV(); openRecs(); return; }
         return;
       }
@@ -9978,7 +13316,7 @@
       if (kc === K.OK) { iptvOpenSelected(); return; }
       if (kc === K.BACK || kc === K.EXIT) { iptvBack(); return; }
       if (kc === K.MENU) { closeIPTV(); openMenu(); return; }
-      if (kc === K.GUIDE) { closeIPTV(); openGuide(); return; }
+      if (kc === K.GUIDE) { if (!iptvOpenGuideIfAvailable("iptv")) { closeIPTV(); openGuide(); } return; }
       if (kc === K.APPS) { closeIPTV(); openRecs(); return; }
       return;
     }
@@ -9986,7 +13324,8 @@
     if (mode === "iptvchpick") {
       if (kc === K.LEFT) { iptvCpMove(-1); return; }
       if (kc === K.RIGHT) { iptvCpMove(1); return; }
-      if (kc === K.UP || kc === K.DOWN || kc === K.BACK || kc === K.EXIT) { iptvCpClose(); return; }
+      if (kc === K.UP) { iptvCpClose(); openIptvInfo(); return; }
+      if (kc === K.DOWN || kc === K.BACK || kc === K.EXIT) { iptvCpClose(); return; }
       if (kc === K.OK) { iptvCpSelect(); return; }
       if (kc === K.MENU) { iptvCpClose(); iptvStop(true, "menu"); return; }
       return;
@@ -10004,6 +13343,7 @@
         return;
       }
       if (kc === K.BACK || kc === K.EXIT) { closeInfo(); return; }
+      if (kc === K.DOWN) { closeInfo(); return; }
       if (kc === K.LEFT) { iptvSeekBy(-30); infoArmTimer(); return; }
       if (kc === K.RIGHT) { iptvSeekBy(30); infoArmTimer(); return; }
       if (kc === K.OK) {
@@ -10028,8 +13368,9 @@
         if (kc === K.OK) { iptvMicroActivate(); return; }
         if (kc === K.DOWN || kc === K.UP) { microClose(); return; }
         if (kc === K.BACK || kc === K.EXIT) { microClose(); return; }
+        if (kc === K.STOP) { microClose(); iptvStop(true, "page"); return; }
         if (kc === K.MENU) { microClose(); iptvStop(true, "menu"); return; }
-        if (kc === K.GUIDE) { microClose(); iptvStop(true, "guide"); return; }
+        if (kc === K.GUIDE) { microClose(); if (!iptvOpenGuideIfAvailable("iptvplay")) { iptvStop(true, "guide"); } return; }
         if (kc === K.APPS) { microClose(); iptvStop(true, "recs"); return; }
         if (kc === K.INFO) { microClose(); openIptvInfo(); return; }
         if (kc === K.PLAY) { if (iptvPauseAvailable(iptvUi.ch)) { iptvTogglePause(); } return; }
@@ -10046,6 +13387,7 @@
       if (kc === K.DOWN) { microToggle(); return; }
       if (kc === K.CHUP) { iptvSwitch(-1); return; }
       if (kc === K.CHDOWN) { iptvSwitch(1); return; }
+      if (kc === K.GUIDE) { if (!iptvOpenGuideIfAvailable("iptvplay")) { iptvStop(true, "guide"); } return; }
       return;
     }
 
@@ -10161,6 +13503,11 @@
       if (mode === "tslen") { renderTsLen(); }
       if (mode === "recpre" || mode === "recpost") { renderPad(); }
       if (mode === "weaksig") { renderWeakThreshold(); }
+      if (!lastWeatherLocSet || daemon.weather_location !== lastWeatherLoc) {
+        lastWeatherLocSet = true;
+        lastWeatherLoc = daemon.weather_location || "";
+        weatherRefresh();
+      }
       cecEnsure();
     };
     x.send();
@@ -10204,6 +13551,7 @@
 
     fetchState();
     setInterval(fetchState, 10000);
+    setInterval(weatherRefresh, 600000);
     setInterval(pollCommands, 500);
     pollGuide();
     setInterval(pollGuide, 15000);

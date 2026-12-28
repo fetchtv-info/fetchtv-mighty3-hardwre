@@ -171,22 +171,29 @@ html, body {
 }
 #chpick.iptv-pick .cp-heart { color: #ff5c6c; margin-right: 8px; }
 #chpick.iptv-pick .cp-qual { color: #b9c7d3; }
-/* Internet TV channel chooser: same three boxes, channel name + meta only. */
+/* Internet TV channel chooser: same three boxes; programme and Next appear
+   when the playlist EPG has them, with the elapsed-programme fill behind. */
 #chpick.iptv-pick .cp-box { background: rgba(6, 10, 14, 0.88); }
-#chpick.iptv-pick .cp-fill,
-#chpick.iptv-pick .cp-prog,
-#chpick.iptv-pick .cp-next { display: none; }
-#chpick.iptv-pick .cp-in { padding: 0 16px; }
+#chpick.iptv-pick .cp-side { height: 230px; }
+#chpick.iptv-pick .cp-mid { height: 268px; }
+#chpick.iptv-pick .cp-in { padding: 10px 14px; }
 #chpick.iptv-pick .cp-name {
   display: block;
-  padding-top: 56px;
-  font-size: 34px;
+  padding-top: 0;
+  font-size: 29px;
+  line-height: 1.15;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   color: #f2f6fa;
 }
-#chpick.iptv-pick .cp-mid .cp-name { padding-top: 70px; font-size: 38px; }
+#chpick.iptv-pick .cp-mid .cp-name { padding-top: 0; font-size: 33px; }
+#chpick.iptv-pick .cp-meta { padding: 0; min-height: 18px; font-size: 19px; }
+#chpick.iptv-pick .cp-meta:empty { display: none; }
+#chpick.iptv-pick .cp-prog { font-size: 26px; line-height: 1.16; margin-top: 3px; }
+#chpick.iptv-pick .cp-mid .cp-prog { font-size: 31px; margin-top: 4px; }
+#chpick.iptv-pick .cp-next { font-size: 20px; line-height: 1.18; margin-top: 4px; }
+#chpick.iptv-pick .cp-mid .cp-next { font-size: 23px; margin-top: 4px; }
 
 #cp-clock {
   position: fixed;
@@ -773,8 +780,37 @@ html, body {
   white-space: nowrap;
 }
 #micro .miitem.sel { background: #12362d; border-color: #57d9a3; color: #ffffff; }
+#micro .miweather { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; }
+#micro .miweather .miwx-txt { margin-right: 8px; }
+#micro .miweather .miwx-ico { width: 38px; height: 34px; display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center; }
+#micro .miweather .miwx-ico svg { width: 38px; height: 38px; display: block; }
+.miwx-ico { display: inline-block; width: 38px; height: 38px; vertical-align: middle; }
+.miwx-ico svg { width: 100%; height: 100%; display: block; }
 #micro .mibar { color: #57d9a3; font-size: 30px; font-weight: 400; padding: 0 4px; opacity: 0.75; }
 #micro .mispacer { -webkit-flex: 1 1 auto; flex: 1 1 auto; }
+
+/* ---------- IPTV upstream retry window (bottom centre) ------------------ */
+
+#iptv-retry {
+  left: 50%; bottom: 44px; width: 900px; margin-left: -450px; z-index: 39;
+  padding: 14px 26px 16px 26px;
+  box-sizing: border-box;
+  background: rgba(5, 9, 13, 0.92);
+  border: 2px solid #1c2833;
+  border-top: 3px solid #ffcf6b;
+  border-radius: 7px;
+  color: #dfe7ee;
+}
+#iptv-retry .rt-top {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: baseline; align-items: baseline;
+}
+#iptv-retry .rt-title { font-size: 30px; font-weight: 800; color: #ffcf6b; margin-right: 16px; white-space: nowrap; }
+#iptv-retry .rt-msg { font-size: 28px; font-weight: 700; color: #f2f6fa; white-space: nowrap; overflow: hidden; }
+#iptv-retry .rt-spacer { -webkit-flex: 1 1 auto; flex: 1 1 auto; }
+#iptv-retry .rt-count { font-family: Menlo, Consolas, monospace; font-size: 26px; font-weight: 600; color: #c3d0db; margin-left: 16px; white-space: nowrap; }
+#iptv-retry .rt-bar { height: 8px; margin-top: 11px; border-radius: 5px; background: #16202a; overflow: hidden; }
+#iptv-retry .rt-fill { height: 100%; width: 100%; background: #ffcf6b; -webkit-transition: width 0.25s linear; transition: width 0.25s linear; }
 
 /* ---------- toast ------------------------------------------------------- */
 
@@ -1026,7 +1062,7 @@ html, body {
   -webkit-justify-content: center; justify-content: center;
 }
 #rdetail .rdcard {
-  width: 920px; max-height: 900px;
+  width: 1460px; max-height: 900px;
   display: -webkit-box; display: -webkit-flex; display: flex;
   -webkit-align-items: flex-start; align-items: flex-start;
   background: #0c1116; border: 1px solid #2b3b4a; border-radius: 14px;
@@ -1127,11 +1163,14 @@ html, body {
   position: fixed;
   left: 34px; right: 34px; bottom: 32px;
   z-index: 12;
+  max-height: 432px;
+  overflow: hidden;
+  box-sizing: border-box;
   background: rgba(5, 9, 13, 0.94);
   border: 1px solid #263140;
   border-left: 4px solid #57d9a3;
   border-radius: 14px;
-  padding: 13px 22px 10px 22px;
+  padding: 10px 22px 8px 22px;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
   color: #eaf2f8;
 }
@@ -1154,8 +1193,8 @@ html, body {
   display: -webkit-box; display: -webkit-flex; display: flex;
   -webkit-align-items: baseline; align-items: baseline;
   border-bottom: 1px solid rgba(87, 217, 163, 0.28);
-  padding-bottom: 8px;
-  margin-bottom: 10px;
+  padding-bottom: 7px;
+  margin-bottom: 8px;
 }
 #infop .ipch {
   font-family: Menlo, Consolas, monospace;
@@ -1277,12 +1316,23 @@ html, body {
 #infop .ip-bar + .ip-bufrow { margin-top: 9px; }
 #infop .ip-desc {
   margin-top: 9px;
-  max-height: 78px;
+  max-height: 60px;
   overflow: hidden;
   font-size: 29px;
   line-height: 1.35;
   color: #cbd6e0;
 }
+#infop .ip-desc.jf-desc { max-height: 117px; }
+#infop .ip-programme {
+  margin-top: 7px;
+  font-size: 29px;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#infop .ip-programme b { color: #57d9a3; font-weight: 800; }
 #infop .ip-next {
   margin-top: 6px;
   font-size: 26px;
@@ -1301,13 +1351,28 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+#infop #ip-body { overflow: hidden; position: relative; }
+#infop #ip-body.has-art { min-height: 306px; padding-right: 224px; }
+#infop #ip-body.rec-info {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-flex-direction: column; flex-direction: column;
+}
+#infop #ip-body.rec-info .ip-desc { max-height: 117px; -webkit-flex: 0 0 auto; flex: 0 0 auto; }
+#infop #ip-body.rec-info .ip-tech { margin-top: auto; padding-top: 9px; -webkit-flex: 0 0 auto; flex: 0 0 auto; }
+#infop #ip-body > *:not(.ip-art) { position: relative; z-index: 1; }
 #infop .ip-art {
-  float: right; width: 180px; height: 101px; margin: 2px 0 8px 18px;
-  border-radius: 6px; overflow: hidden; background: #111a22; border: 1px solid #22303d;
+  position: absolute; right: 0; top: 0; z-index: 0;
+  width: 204px; height: 306px; margin: 0;
+  border-radius: 8px; overflow: hidden; background: #111a22; border: 1px solid #22303d;
 }
 #infop .ip-art.hidden { display: none; }
 #infop .ip-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
-#infop .ip-art.logo img { object-fit: contain; padding: 6px; box-sizing: border-box; }
+#infop .ip-art.logo img { object-fit: contain; padding: 10px; box-sizing: border-box; }
+#infop .ip-art.wide::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0;
+  width: calc(100% - 204px); pointer-events: none;
+  background: linear-gradient(to right, rgba(5, 9, 13, 0.98) 0%, rgba(5, 9, 13, 0.88) 55%, rgba(5, 9, 13, 0) 100%);
+}
 #infop.eng { padding-bottom: 8px; }
 #infop .ip-eng {
   display: -webkit-box; display: -webkit-flex; display: flex;
@@ -1632,6 +1697,19 @@ html, body {
   background: #000;
   object-fit: contain;
 }
+#jfvideo-wrap {
+  position: fixed;
+  left: 0; top: 0;
+  width: 100%; height: 100%;
+  z-index: 200;
+  background: #000;
+}
+#jfvideo {
+  display: block;
+  width: 100%; height: 100%;
+  background: #000;
+  object-fit: contain;
+}
 #iptv-now {
   position: absolute;
   left: 44px; bottom: 44px;
@@ -1642,6 +1720,363 @@ html, body {
 }
 #iptv-now-name { font-size: 40px; font-weight: 800; }
 #iptv-now-sub { margin-top: 4px; font-size: 25px; color: #c3d0db; }
+
+/* Jellyfin library grid: same panel and tile design as Recordings. */
+#jf {
+  position: fixed;
+  left: 40px; right: 40px; top: 34px; bottom: 34px;
+  z-index: 15;
+  background: rgba(8, 10, 13, 0.95);
+  border: 1px solid #263140;
+  border-radius: 14px;
+  color: #dfe7ee;
+  padding: 20px 26px 10px 26px;
+  box-sizing: border-box;
+  overflow: hidden;
+  display: -webkit-box;
+  display: -webkit-flex;
+  display: flex;
+  -webkit-box-orient: vertical;
+  -webkit-box-direction: normal;
+  -webkit-flex-direction: column;
+  flex-direction: column;
+}
+#jf .rhead {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: baseline; align-items: baseline;
+  border-bottom: 2px solid #57d9a3;
+  padding-bottom: 11px;
+}
+#jf .rbrand { font-size: 46px; font-weight: 800; color: #57d9a3; letter-spacing: 0.4px; }
+#jf .rsub { margin-left: 14px; font-size: 30px; color: #8d9aa7; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jf .rclock { margin-left: auto; font-family: Menlo, Consolas, monospace; font-size: 40px; font-weight: 700; color: #ffffff; }
+#jf .rbody {
+  -webkit-box-flex: 1; -webkit-flex: 1; flex: 1;
+  margin-top: 14px; margin-bottom: 4px; overflow: hidden;
+  position: relative;
+}
+#jf .rfoot {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-box-pack: justify; -webkit-justify-content: space-between; justify-content: space-between;
+  border-top: 1px solid #1e262f;
+  padding-top: 7px;
+  font-size: 25px; color: #73808d;
+  min-height: 18px;
+}
+#jf .rempty { padding: 180px 0 0 0; text-align: center; color: #8fa2b2; font-size: 34px; }
+#jf .rgrid {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-flex-wrap: wrap; flex-wrap: wrap;
+  -webkit-align-content: flex-start; align-content: flex-start;
+}
+#jf .rgcell {
+  width: 272px; height: 240px; margin-right: 12px; margin-bottom: 12px;
+  box-sizing: border-box;
+  background: #0c141b; border: 1px solid #1c2833; border-radius: 10px;
+  overflow: hidden;
+}
+#jf .rgcell.sel { background: #12362d; border-color: #57d9a3; }
+#jf .rgcov {
+  position: relative; height: 128px; width: 100%;
+  background: #101a22; border-bottom: 1px solid #1c2833;
+  overflow: hidden;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#jf .rgcov img.art { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; display: block; }
+#jf .rgcov .rginit { font-size: 80px; font-weight: 800; color: #2c465a; }
+#jf .rgttl { padding: 9px 12px 0 12px; font-size: 32px; font-weight: 700; color: #f2f6fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jf .rgmeta { padding: 4px 12px 0 12px; font-size: 24px; color: #8fa2b2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jf .rgsub { padding: 3px 12px 0 12px; font-size: 22px; font-weight: 700; color: #57d9a3; letter-spacing: 0.04em; white-space: nowrap; overflow: hidden; }
+
+/* Jellyfin options overlay (LEFT on the first column shows this left column) */
+#jf .ropts {
+  position: absolute; left: 26px; top: 92px; z-index: 6;
+  width: 430px; box-sizing: border-box;
+  padding: 10px 10px 8px 10px;
+  background: rgba(8, 10, 13, 0.98);
+  border: 1px solid #263140; border-radius: 10px;
+}
+#jf .ropt {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: space-between; justify-content: space-between;
+  padding: 9px 12px; margin: 0 0 6px 0;
+  border: 1px solid transparent; border-radius: 8px;
+}
+#jf .ropt:last-child { margin-bottom: 0; }
+#jf .ropt.focus { border-color: #57d9a3; background: rgba(87, 217, 163, 0.10); }
+#jf .ropt .olabel { font-size: 23px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #8d9aa7; margin-right: 7px; white-space: nowrap; }
+#jf .ropt.focus .olabel { color: #dfe9f1; }
+#jf .ropt .olabel .odot { font-size: 20px; line-height: 1; margin-right: 5px; vertical-align: 1px; }
+#jf .ropt .olabel .odot.blue { color: #4ea8ff; }
+#jf .ropt .olabel .odot.yellow { color: #ffcf6b; }
+#jf .ropt .olabel .odot.green { color: #57d9a3; }
+#jf .ropt .olabel .odot.red { color: #ff6b6b; }
+#jf .ropt .oval { font-size: 24px; font-weight: 700; padding: 3px 9px; border-radius: 6px; border: 1px solid #1c2833; background: #101820; color: #8fa2b2; white-space: nowrap; }
+#jf .ropt .oval.on { background: #dfe9f1; border-color: #ffffff; color: #07100c; }
+#jf .ropt.focus .oval.on { background: #57d9a3; border-color: #57d9a3; color: #06110d; }
+
+/* Jellyfin poster grid: taller tiles for 2:3 poster art */
+#jf .rgrid.poster .rgcell { width: 210px; height: 380px; }
+#jf .rgrid.poster .rgcov { height: 290px; }
+#jf .rgrid.poster .rgttl { padding: 5px 9px 0 9px; font-size: 24px; line-height: 1.12; }
+#jf .rgrid.poster .rgmeta { padding: 2px 9px 0 9px; font-size: 18px; line-height: 1.12; }
+#jf .rgrid.poster .rgsub { padding: 2px 9px 0 9px; font-size: 16px; line-height: 1.12; letter-spacing: 0.03em; }
+
+/* Jellyfin list view: same two-column row design as Recordings */
+#jf .rrow {
+  height: 116px; margin-bottom: 7px; box-sizing: border-box;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  background: #0c141b; border: 1px solid #1c2833; border-radius: 9px;
+  padding: 0 16px 0 12px;
+}
+#jf .rrow.sel { background: #12362d; border-color: #57d9a3; }
+#jf .rleft {
+  -webkit-flex: none; flex: none; width: 430px; min-width: 0;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+}
+#jf .rlogo {
+  -webkit-flex: none; flex: none; width: 82px; height: 44px; margin-right: 12px;
+  border-radius: 5px; background: #0e161d; border: 1px solid #1c2833;
+  overflow: hidden;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#jf .rlogo img.art { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; display: block; }
+#jf .rlogo .rlogo-fb { display: none; font-size: 30px; font-weight: 800; color: #8fa2b2; }
+#jf .rcol1 { -webkit-flex: 1 1 0; flex: 1 1 0; min-width: 0; }
+#jf .rchan { font-size: 30px; font-weight: 700; color: #e8eef4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jf .rwhen { font-size: 25px; color: #8fa2b2; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jf .rwatch { font-size: 22px; font-weight: 800; letter-spacing: 0.05em; color: #57d9a3; margin-top: 3px; white-space: nowrap; }
+#jf .rwatch.dim { color: #73808d; }
+#jf .rcol2 { -webkit-box-flex: 1; -webkit-flex: 1 1 0; flex: 1 1 0; min-width: 0; padding-left: 18px; border-left: 1px solid #1c2833; }
+#jf .rttl { font-size: 40px; font-weight: 700; color: #f2f6fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jf .repi { font-size: 26px; color: #8fa2b2; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Viewed tick on artwork: discreet filled circle, top-right */
+#jf .rgcov, #jf .rlogo, #jf .jfseason-art, #jf .jfep-thumb, #jf .jfshow-art, #jf .jfep-art { position: relative; }
+#jf .tickbadge {
+  position: absolute; top: 5px; right: 5px; z-index: 3;
+  width: 30px; height: 30px; border-radius: 50%;
+  background: #57d9a3; color: #06110d;
+  font-size: 20px; font-weight: 900; line-height: 30px; text-align: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+  box-sizing: border-box;
+}
+#jf .rlogo .tickbadge { width: 22px; height: 22px; line-height: 22px; font-size: 15px; top: 2px; right: 2px; }
+
+/* Jellyfin Show detail */
+#jf .jfshow {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  height: 100%; box-sizing: border-box;
+}
+#jf .jfshow-art {
+  -webkit-flex: none; flex: none;
+  width: 340px; height: 510px; margin-right: 30px;
+  border-radius: 12px; overflow: hidden;
+  background: #0e161d; border: 1px solid #263140;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#jf .jfshow-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#jf .jfshow-art .rginit { font-size: 110px; font-weight: 800; color: #2c465a; }
+#jf .jfshow-info {
+  -webkit-box-flex: 1; -webkit-flex: 1 1 0; flex: 1 1 0; min-width: 0;
+  height: 100%; overflow: hidden;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-box-orient: vertical; -webkit-flex-direction: column; flex-direction: column;
+}
+#jf .jfshow-title {
+  font-size: 58px; font-weight: 800; line-height: 1.1; color: #f2f6fa;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#jf .jfshow-meta { font-size: 26px; color: #8fa2b2; margin-top: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jf .jfshow-overview {
+  font-size: 26px; line-height: 1.38; color: #c5d1dc; margin-top: 20px;
+  display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden;
+}
+
+/* Jellyfin Movie detail: same left-art layout as Show detail, with action buttons */
+#jf .jfmovie-actions {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  margin-top: 26px;
+}
+#jf .jfmovie-btn {
+  width: 68px; height: 64px; margin-right: 12px; box-sizing: border-box;
+  padding: 0;
+  border-radius: 10px; border: 1px solid #1c2833; background: #101820;
+  color: #dfe9f1; font-size: 34px;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#jf .jfmovie-btn svg { width: 36px; height: 36px; display: block; fill: currentColor; }
+#jf .jfmovie-btn.played, #jf .jfmovie-btn.fav { color: #8fa2b2; }
+#jf .jfmovie-btn.played.on, #jf .jfmovie-btn.fav.on {
+  color: #ff5a5a;
+}
+#jf .jfmovie-btn.focus {
+  border-color: #57d9a3; background: #12362d; box-shadow: 0 0 0 2px rgba(87, 217, 163, 0.35);
+}
+#jf .jfmovie-btn.disabled { opacity: 0.28; }
+#jf .jfmovie .jfshow-overview { -webkit-line-clamp: 4; }
+#jf .jfmedia {
+  margin-top: 14px; padding-top: 10px; border-top: 1px solid #1c2833;
+}
+#jf .jfmedia-row {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  margin-top: 4px; font-size: 25px; line-height: 1.3;
+}
+#jf .jfmedia-row.jfaudio {
+  padding: 2px 8px; margin-left: -8px; margin-right: -8px; border-radius: 4px;
+}
+#jf .jfmedia-row.jfaudio.sel {
+  background: rgba(125, 255, 178, 0.12);
+}
+#jf .jfmedia-row.jfaudio.sel .jfmedia-lab,
+#jf .jfmedia-row.jfaudio.sel .jfmedia-val { color: #bfffd8; }
+#jf .jfmedia-count {
+  -webkit-flex: none; flex: none; margin-left: 12px;
+  color: #6f7c88; font-size: 20px; font-weight: 700; line-height: 1.6;
+}
+#jf .jfmedia-row.jfaudio.sel .jfmedia-count { color: #7dffb2; }
+#jf .jfmedia-lab {
+  -webkit-flex: none; flex: none; width: 110px;
+  color: #8fa2b2; font-weight: 800;
+}
+#jf .jfmedia-val {
+  -webkit-box-flex: 1; -webkit-flex: 1 1 0; flex: 1 1 0; min-width: 0;
+  color: #e8eef4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#jf .jfwarn {
+  margin-top: 12px; padding: 8px 12px; border-left: 4px solid #ffb454;
+  background: rgba(255, 180, 84, 0.12); color: #ffcf8a;
+  font-size: 24px; line-height: 1.25; border-radius: 4px;
+}
+#jf .jfseasons-head { margin-top: 26px; font-size: 24px; font-weight: 800; letter-spacing: 0.08em; color: #8d9aa7; text-transform: uppercase; }
+#jf .jfshow.has-nextup .jfshow-overview { -webkit-line-clamp: 4; }
+#jf .jfshow.has-nextup .jfseasons-head { margin-top: 18px; }
+#jf .jfnext { margin-top: 10px; }
+#jf .jfnext .jfnext-row { margin-bottom: 0; }
+#jf .jfseasons {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  margin-top: 12px; overflow: hidden;
+}
+#jf .jfseason {
+  -webkit-flex: none; flex: none; width: 220px; margin-right: 18px;
+  padding: 6px; box-sizing: border-box; border-radius: 10px;
+  border: 1px solid transparent;
+}
+#jf .jfseason.sel { border-color: #57d9a3; background: rgba(87, 217, 163, 0.10); }
+#jf .jfseason-art {
+  width: 208px; height: 300px; border-radius: 7px; overflow: hidden;
+  background: #0e161d; border: 1px solid #1c2833;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#jf .jfseason-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#jf .jfseason-art .rginit { font-size: 64px; font-weight: 800; color: #2c465a; }
+#jf .jfseason-name { font-size: 25px; font-weight: 700; color: #e8eef4; margin-top: 8px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Jellyfin Season / Episode view: fixed art left, scrolling episode column right */
+#jf .jfep {
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  height: 100%; box-sizing: border-box; overflow: hidden;
+}
+#jf .jfep-left { -webkit-flex: none; flex: none; width: 340px; margin-right: 30px; }
+#jf .jfep-art {
+  width: 340px; height: 510px; border-radius: 12px; overflow: hidden;
+  background: #0e161d; border: 1px solid #263140;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#jf .jfep-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#jf .jfep-art .rginit { font-size: 110px; font-weight: 800; color: #2c465a; }
+#jf .jfep-right {
+  -webkit-box-flex: 1; -webkit-flex: 1 1 0; flex: 1 1 0; min-width: 0;
+  height: 100%; overflow: hidden;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-box-orient: vertical; -webkit-flex-direction: column; flex-direction: column;
+}
+#jf .jfep-head { -webkit-flex: none; flex: none; margin-bottom: 14px; }
+#jf .jfep-title { font-size: 48px; font-weight: 800; line-height: 1.1; color: #f2f6fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jf .jfep-sub { font-size: 24px; color: #8fa2b2; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jf .jfep-list { -webkit-box-flex: 1; -webkit-flex: 1 1 0; flex: 1 1 0; min-height: 0; overflow: hidden; }
+#jf .jfep-row {
+  height: 124px; margin-bottom: 8px; box-sizing: border-box;
+  padding: 8px 14px 8px 8px;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  background: #0c141b; border: 1px solid #1c2833; border-radius: 9px;
+}
+#jf .jfep-row.sel { background: #12362d; border-color: #57d9a3; }
+#jf .jfep-thumb {
+  -webkit-flex: none; flex: none;
+  width: 190px; height: 107px; margin-right: 18px;
+  border-radius: 6px; overflow: hidden;
+  background: #0e161d; border: 1px solid #1c2833;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#jf .jfep-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#jf .jfep-thumb .rginit { font-size: 42px; font-weight: 800; color: #2c465a; }
+#jf .jfep-info { -webkit-box-flex: 1; -webkit-flex: 1 1 0; flex: 1 1 0; min-width: 0; }
+#jf .jfep-name { font-size: 32px; font-weight: 700; color: #f2f6fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jf .jfep-meta { font-size: 25px; color: #8fa2b2; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#jf .jfep-meta .watched { color: #57d9a3; font-weight: 800; }
+#jf .jfep-actions {
+  -webkit-flex: none; flex: none;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  margin-left: 14px;
+}
+#jf .jfep-btn {
+  width: 52px; height: 52px; margin-left: 8px; box-sizing: border-box;
+  border-radius: 8px; border: 1px solid #1c2833; background: #101820;
+  color: #8fa2b2; font-size: 34px;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#jf .jfep-btn svg { width: 1em; height: 1em; display: block; fill: currentColor; }
+#jf .jfep-btn.play { color: #dfe9f1; }
+#jf .jfep-btn.resume { color: #dfe9f1; }
+#jf .jfep-btn.played, #jf .jfep-btn.fav { color: #6f7c88; }
+#jf .jfep-btn.played.on, #jf .jfep-btn.fav.on {
+  color: #ff5a5a;
+}
+#jf .jfep-btn.focus {
+  border-color: #57d9a3; background: #12362d; box-shadow: 0 0 0 2px rgba(87, 217, 163, 0.35);
+}
+#jf .jfep-btn.disabled { opacity: 0.28; }
+#jf .jfseason-mark {
+  width: 340px; height: 56px; margin-top: 14px; box-sizing: border-box;
+  border-radius: 9px; border: 1px solid #1c2833; background: #101820;
+  color: #dfe9f1; font-size: 25px; font-weight: 800;
+  display: -webkit-box; display: -webkit-flex; display: flex;
+  -webkit-align-items: center; align-items: center;
+  -webkit-justify-content: center; justify-content: center;
+}
+#jf .jfseason-mark svg { width: 30px; height: 30px; display: block; fill: currentColor; margin-right: 8px; }
+#jf .jfseason-mark.focus {
+  border-color: #57d9a3; background: #12362d; box-shadow: 0 0 0 2px rgba(87, 217, 163, 0.35);
+}
+#jf .jfseason-mark.done {
+  color: #ff5a5a; border-color: rgba(255, 90, 90, 0.55); background: rgba(255, 90, 90, 0.08);
+}
 
 /* Every top-level screen must be positioned inside #stage, not the viewport:
    the per-screen rules above use position: fixed, which would otherwise escape

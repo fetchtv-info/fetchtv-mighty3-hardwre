@@ -47,6 +47,7 @@ type iptvChannel struct {
 	Key        string `json:"key,omitempty"`
 	Name       string `json:"name"`
 	Group      string `json:"group,omitempty"`
+	TvgID      string `json:"tvg_id,omitempty"`
 	Logo       string `json:"logo,omitempty"`
 	LogoCache  string `json:"logo_cache,omitempty"`
 	Quality    string `json:"quality,omitempty"`
@@ -66,18 +67,20 @@ type iptvPlaylistState struct {
 	cfg      IPTVPlaylist
 	loading  bool
 	err      string
+	guideURL string // #EXTM3U url-tvg / x-tvg-url, if the playlist advertises one
 	channels []*iptvChannel
 	updated  time.Time
 }
 
 type iptvPlaylistSummary struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	URL     string `json:"url"`
-	Loading bool   `json:"loading"`
-	Error   string `json:"error"`
-	Count   int    `json:"count"`
-	Updated int64  `json:"updated,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	URL      string `json:"url"`
+	Loading  bool   `json:"loading"`
+	Error    string `json:"error"`
+	Count    int    `json:"count"`
+	Updated  int64  `json:"updated,omitempty"`
+	GuideURL string `json:"guide_url,omitempty"`
 }
 
 type iptvStore struct {
@@ -99,6 +102,8 @@ type iptvStore struct {
 	tsDir string
 	tsMu  sync.Mutex
 	ts    map[string]*tsSession
+
+	epg *iptvEPG
 }
 
 func newIPTVStore(h *hdhr, root string, log *Logger) *iptvStore {
@@ -129,6 +134,7 @@ func newIPTVStore(h *hdhr, root string, log *Logger) *iptvStore {
 	_ = os.MkdirAll(tsDir, 0o755)
 	s := &iptvStore{h: h, log: log, root: root, trans: tr, sig: key, byID: map[string]*iptvChannel{},
 		logoDir: logoDir, logoJobs: map[string]*logoJob{}, tsDir: tsDir, ts: map[string]*tsSession{}}
+	s.epg = newIPTVEPG(h, root, log)
 	s.setPlaylists(effectiveIPTVPlaylists(h.cfg(), configHasIPTVPlaylistsKey(h.cfgPath)))
 	return s
 }
@@ -233,6 +239,7 @@ func (s *iptvStore) Summaries() []iptvPlaylistSummary {
 		sum := iptvPlaylistSummary{
 			ID: ps.cfg.ID, Name: ps.cfg.Name, URL: ps.cfg.URL,
 			Loading: ps.loading, Error: ps.err, Count: len(ps.channels),
+			GuideURL: ps.guideURL,
 		}
 		if !ps.updated.IsZero() {
 			sum.Updated = ps.updated.Unix()
@@ -436,8 +443,9 @@ func (s *iptvStore) loadPlaylist(ps *iptvPlaylistState, gen int) {
 		data, base, label, err = s.fetchPlaylistData(cfg)
 	}
 	var chans []*iptvChannel
+	var guideURL string
 	if err == nil {
-		chans, err = parseIPTVPlaylist(string(data), base)
+		chans, guideURL, err = parseIPTVPlaylist(string(data), base)
 	}
 	if err == nil {
 		prefix := cfg.ID + "-c"
@@ -471,11 +479,13 @@ func (s *iptvStore) loadPlaylist(ps *iptvPlaylistState, gen int) {
 	if err != nil {
 		ps.err = err.Error()
 		ps.channels = nil
+		ps.guideURL = ""
 		s.mu.Unlock()
 		s.log.Printf("iptv: playlist %q load failed (%s): %v", cfg.Name, cfg.URL, err)
 		return
 	}
 	ps.channels = chans
+	ps.guideURL = guideURL
 	ps.err = ""
 	ps.updated = time.Now()
 	byID := map[string]*iptvChannel{}
@@ -487,6 +497,12 @@ func (s *iptvStore) loadPlaylist(ps *iptvPlaylistState, gen int) {
 	s.byID = byID
 	s.mu.Unlock()
 	s.log.Printf("iptv: playlist %q loaded %d channel(s) from %s", cfg.Name, len(chans), label)
+	if guideURL != "" {
+		s.log.Printf("iptv: playlist %q advertises guide %s", cfg.Name, guideURL)
+	}
+	if s.epg != nil {
+		s.epg.ensure(cfg.ID, guideURL)
+	}
 	go s.warmLogos(chans, gen, cfg.Name)
 }
 
@@ -759,13 +775,14 @@ func resolveIPTVURL(base *url.URL, ref string) (string, error) {
 	return u.String(), nil
 }
 
-func parseIPTVPlaylist(text string, base *url.URL) ([]*iptvChannel, error) {
+func parseIPTVPlaylist(text string, base *url.URL) ([]*iptvChannel, string, error) {
 	text = strings.TrimPrefix(text, "\uFEFF")
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	var out []*iptvChannel
-	var name, group, logo, ua, referer, origin string
+	var guideURL string
+	var name, group, logo, ua, referer, origin, tvgID string
 	reset := func() {
-		name, group, logo, ua, referer, origin = "", "", "", "", "", ""
+		name, group, logo, ua, referer, origin, tvgID = "", "", "", "", "", "", ""
 	}
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
@@ -774,6 +791,14 @@ func parseIPTVPlaylist(text string, base *url.URL) ([]*iptvChannel, error) {
 		}
 		low := strings.ToLower(line)
 		switch {
+		case strings.HasPrefix(low, "#extm3u"):
+			attrs := line[len("#extm3u"):]
+			for _, m := range extinfAttrRe.FindAllStringSubmatch(attrs, -1) {
+				k := strings.ToLower(m[1])
+				if (k == "url-tvg" || k == "x-tvg-url" || k == "tvg-url") && strings.TrimSpace(m[2]) != "" && guideURL == "" {
+					guideURL = strings.TrimSpace(m[2])
+				}
+			}
 		case strings.HasPrefix(low, "#extinf:"):
 			rest := line[len("#extinf:"):]
 			attrs, nm := splitEXTINF(rest)
@@ -784,6 +809,8 @@ func parseIPTVPlaylist(text string, base *url.URL) ([]*iptvChannel, error) {
 					logo = m[2]
 				case "group-title":
 					group = m[2]
+				case "tvg-id":
+					tvgID = strings.TrimSpace(m[2])
 				}
 			}
 		case strings.HasPrefix(low, "#extvlcopt:"):
@@ -828,6 +855,7 @@ func parseIPTVPlaylist(text string, base *url.URL) ([]*iptvChannel, error) {
 			out = append(out, &iptvChannel{
 				Name:       cleanName,
 				Group:      group,
+				TvgID:      tvgID,
 				Logo:       logo,
 				Quality:    quality,
 				Source:     iptvSourceLabel(abs),
@@ -843,7 +871,14 @@ func parseIPTVPlaylist(text string, base *url.URL) ([]*iptvChannel, error) {
 			reset()
 		}
 	}
-	return out, nil
+	if guideURL != "" {
+		if abs, err := resolveIPTVURL(base, guideURL); err == nil {
+			guideURL = abs
+		} else {
+			guideURL = ""
+		}
+	}
+	return out, guideURL, nil
 }
 
 func (s *iptvStore) signToken(raw string) string {
@@ -956,12 +991,13 @@ func (s *iptvStore) handlePlaylist(w http.ResponseWriter, r *http.Request) {
 		startRetry = true
 	}
 	out := map[string]any{
-		"ok":      true,
-		"id":      ps.cfg.ID,
-		"name":    ps.cfg.Name,
-		"url":     ps.cfg.URL,
-		"loading": ps.loading,
-		"error":   ps.err,
+		"ok":        true,
+		"id":        ps.cfg.ID,
+		"name":      ps.cfg.Name,
+		"url":       ps.cfg.URL,
+		"loading":   ps.loading,
+		"error":     ps.err,
+		"guide_url": ps.guideURL,
 	}
 	if !ps.updated.IsZero() {
 		out["updated"] = ps.updated.Unix()

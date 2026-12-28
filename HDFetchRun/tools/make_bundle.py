@@ -43,7 +43,7 @@ TARGETS = {
         "vendor": "hdfr/vendor",
         "boot_override": ["install.sh", "uninstall.sh", "nxserver", "harden-localrc.sh"],
         "exec": {"install.sh", "uninstall.sh", "nxserver", "harden-localrc.sh", "hdfrd", "hdpump"},
-        "required": ["hdfrd", "install.sh", "nxserver", "app.js", "index.html", "ui.css"],
+        "required": ["hdfrd", "install.sh", "nxserver", "app.js", "index.html", "ui.css", "hls-1.2.0.min.js"],
         "suffix": "",
     },
     "m605t": {
@@ -52,7 +52,7 @@ TARGETS = {
         "vendor": "hdfr/vendor/m605t",
         "boot_override": ["install.sh", "uninstall.sh", "boot.html", "boot.sh"],
         "exec": {"install.sh", "uninstall.sh", "boot.sh", "hdfrd", "hdpump"},
-        "required": ["hdfrd", "install.sh", "boot.html", "boot.sh", "app.js", "index.html", "ui.css"],
+        "required": ["hdfrd", "install.sh", "boot.html", "boot.sh", "app.js", "index.html", "ui.css", "hls-1.2.0.min.js"],
         "suffix": "-m605t",
     },
 }

@@ -192,6 +192,20 @@ func serveHTTP(root string) error {
 	mux.HandleFunc("/api/iptv/f/", iptv.handleFetch)
 	mux.HandleFunc("/api/iptv/ts/", iptv.handleTS)
 	mux.HandleFunc("/api/iptv/logo/", iptv.handleLogo)
+	mux.HandleFunc("/api/iptv/now", iptv.handleNow)
+	mux.HandleFunc("/api/jellyfin/libraries", hd.handleJellyfinLibraries)
+	mux.HandleFunc("/api/jellyfin/items", hd.handleJellyfinItems)
+	mux.HandleFunc("/api/jellyfin/item", hd.handleJellyfinItem)
+	mux.HandleFunc("/api/jellyfin/nextup", hd.handleJellyfinNextUp)
+	mux.HandleFunc("/api/jellyfin/played", hd.handleJellyfinPlayed)
+	mux.HandleFunc("/api/jellyfin/favorite", hd.handleJellyfinFavorite)
+	mux.HandleFunc("/api/jellyfin/progress", hd.handleJellyfinProgress)
+	mux.HandleFunc("/api/jellyfin/season/played", hd.handleJellyfinSeasonPlayed)
+	mux.HandleFunc("/api/jellyfin/image", hd.handleJellyfinImage)
+	mux.HandleFunc("/api/jellyfin/stream", hd.handleJellyfinStream)
+	mux.HandleFunc("/api/jellyfin/prefs", hd.handleJellyfinPrefs)
+	mux.HandleFunc("/api/jellyfin/plan", hd.handleJellyfinPlan)
+	mux.HandleFunc("/api/jellyfin/hls/", hd.handleJellyfinHLS)
 	mux.HandleFunc("/api/iptv/mark", hd.handleIPTVMark)
 	mux.HandleFunc("/api/iptv/resolution", hd.handleIPTVResolution)
 
@@ -308,6 +322,7 @@ func serveHTTP(root string) error {
 			"iptv_view":             cur.IPTVView,
 			"iptv_favourites":       nonNilStrings(cur.IPTVFavourites),
 			"iptv_hidden":           nonNilStrings(cur.IPTVHidden),
+			"weather_location":      cur.WeatherLocation,
 			"rec_min_free_gb":       cur.RecMinFreeGB,
 			"weak_signal_threshold": cur.WeakSignalThreshold,
 			"pvr_free_gb":           pvrFreeGB(),
@@ -530,6 +545,14 @@ func serveHTTP(root string) error {
 			}
 			cur.RecMinFreeGB = n
 		}
+		if v, ok := r.URL.Query()["weather_location"]; ok && len(v) > 0 {
+			canon, err := canonicalWeatherLocation(v[0])
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			cur.WeatherLocation = canon
+		}
 		if err := saveConfig(cfgPath, cur); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -543,7 +566,8 @@ func serveHTTP(root string) error {
 			"iptv_sort": next.IPTVSort, "iptv_filter": next.IPTVFilter,
 			"iptv_view":             next.IPTVView,
 			"rec_min_free_gb":       next.RecMinFreeGB,
-			"weak_signal_threshold": next.WeakSignalThreshold})
+			"weak_signal_threshold": next.WeakSignalThreshold,
+			"weather_location":      next.WeatherLocation})
 	}))
 
 	mux.HandleFunc("/api/debug", func(w http.ResponseWriter, r *http.Request) {

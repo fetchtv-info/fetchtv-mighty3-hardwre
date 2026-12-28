@@ -143,7 +143,7 @@
 <nav>
   <button class="on" data-go="status">Status</button>
   <button data-go="editor">LCN Editor</button>
-  <button data-go="artwork">Artwork</button>
+  <button data-go="artwork">Data Sources</button>
   <button data-go="playlists">Playlists</button>
   <button data-go="screenshots">Screenshots</button>
   <button data-go="software">Software</button>
@@ -214,6 +214,19 @@
 
 <section id="artwork">
   <div class="card">
+    <h2>Weather location</h2>
+    <div class="kv">
+      <div class="k">Current</div><div id="weather-current">loading&hellip;</div>
+    </div>
+    <div class="toolbar" style="margin-top:16px;margin-bottom:4px">
+      <select class="bgsel" id="weather-city" title="Australian capital city"></select>
+      <input type="text" id="weather-custom" placeholder="Custom BOM XML ID, e.g. IDV10753" maxlength="90">
+      <button class="primary" onclick="saveWeather()">Save</button>
+      <button class="ghost" onclick="clearWeatherCustom()">Clear custom</button>
+    </div>
+    <p class="note">Pick an Australian capital city, or enter a custom BOM XML product ID such as <code>IDV10753</code>. Find product IDs in the <a href="https://www.bom.gov.au/catalogue/anon-ftp.shtml" target="_blank" rel="noopener">BOM Anonymous FTP product list</a> under <code>/anon/gen/fwo/</code>. A product covering many towns defaults to its capital; append <code>/Area</code> to choose another place (e.g. <code>IDV10753/Mildura</code>). The forecast is downloaded by this box from the public BOM XML feed for personal display and is not redistributed. Leave the custom box blank to use the selected city.</p>
+  </div>
+  <div class="card">
     <h2>TMDB artwork fallback</h2>
     <div class="kv">
       <div class="k">Status</div><div id="tmdb-status">loading&hellip;</div>
@@ -225,6 +238,20 @@
       <button class="ghost" onclick="clearTMDB()">Clear</button>
     </div>
     <p class="note">Optional. A TMDB v3 API key or v4 API Read Access Token both work. The key is stored only in <code>config.json</code> on this box and is never shown back in full. Get one at <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org/settings/api</a>. Saving clears cached misses so existing recordings can pick up film artwork on the next view.</p>
+  </div>
+  <div class="card">
+    <h2>Jellyfin</h2>
+    <div class="kv">
+      <div class="k">Status</div><div id="jf-status">loading&hellip;</div>
+      <div class="k">On-box menu</div><div>Down → <b>Jellyfin</b> <span class="sub">— shows this server's libraries</span></div>
+    </div>
+    <div class="toolbar" style="margin-top:16px;margin-bottom:4px">
+      <input id="jf-url" type="text" placeholder="http://jellyfin.local:8096" maxlength="512">
+      <input id="jf-key" type="password" autocomplete="new-password" placeholder="Jellyfin API key (leave blank to keep current)">
+      <button class="primary" onclick="saveJellyfin()">Save</button>
+      <button class="ghost" onclick="clearJellyfin()">Clear</button>
+    </div>
+    <p class="note">Optional. Server URL and an API key from Jellyfin Dashboard → API Keys. Stored only in <code>config.json</code> on this box; the on-box page talks to hdfrd, which holds the key. Leave the key box blank when changing only the URL.</p>
   </div>
 </section>
 
@@ -573,12 +600,83 @@ function renderStatus(){
 }
 function renderArtwork(){
   const st=document.getElementById('tmdb-status');
-  if(!st||!S){ return; }
+  if(st&&S){
   if(S.tmdb_key_set){
     st.innerHTML='<span class="pill ok">configured</span> <span class="sub">'+(S.tmdb_key_hint?esc(S.tmdb_key_hint):'')+'</span>';
   } else {
     st.innerHTML='<span class="pill warn">not set</span> <span class="sub">TVmaze only — missing artwork uses the generated card</span>';
   }
+  }
+  renderWeatherForm();
+  renderJellyfinForm();
+}
+
+function renderJellyfinForm(){
+  const st=document.getElementById('jf-status'), url=document.getElementById('jf-url');
+  if(!S){ return; }
+  if(st){
+    if(S.jellyfin_url && S.jellyfin_key_set){
+      st.innerHTML='<span class="pill ok">configured</span> <span class="sub">'+esc(S.jellyfin_url)+'</span>';
+    } else if(S.jellyfin_url){
+      st.innerHTML='<span class="pill warn">URL only</span> <span class="sub">add an API key</span>';
+    } else {
+      st.innerHTML='<span class="pill warn">not set</span> <span class="sub">Jellyfin libraries are hidden</span>';
+    }
+  }
+  if(url && document.activeElement!==url){ url.value=S.jellyfin_url||''; }
+}
+
+async function saveJellyfin(){
+  const el=document.getElementById('jf-url'), ke=document.getElementById('jf-key');
+  const url=(el&&el.value||'').trim(), key=(ke&&ke.value||'').trim();
+  if(!url && !key){ toast('Enter the Jellyfin server URL first'); return; }
+  const body={url:url};
+  if(key){ body.api_key=key; }
+  const r=await fetch('/api/ui/jellyfin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!r.ok){ toast('Save failed: '+(await r.text())); return; }
+  if(ke){ ke.value=''; }
+  toast('Jellyfin settings saved');
+  await load();
+}
+
+async function clearJellyfin(){
+  if(!S||(!S.jellyfin_url && !S.jellyfin_key_set)){ toast('Jellyfin is not configured'); return; }
+  if(!confirm('Clear the Jellyfin URL and API key?')){ return; }
+  const r=await fetch('/api/ui/jellyfin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:'',api_key:''})});
+  if(!r.ok){ toast('Clear failed: '+(await r.text())); return; }
+  toast('Jellyfin cleared');
+  await load();
+}
+
+const WEATHER_CITIES=['Adelaide','Brisbane','Canberra','Darwin','Hobart','Melbourne','Perth','Sydney'];
+function renderWeatherForm(){
+  const sel=document.getElementById('weather-city'), inp=document.getElementById('weather-custom'), cur=document.getElementById('weather-current');
+  if(!sel||!S){ return; }
+  if(!sel.options.length){
+    sel.innerHTML='<option value="">Off</option>'+WEATHER_CITIES.map(c=>'<option value="'+esc(c)+'">'+esc(c)+'</option>').join('');
+  }
+  const loc=(S.weather_location||'').trim();
+  const isCap=WEATHER_CITIES.indexOf(loc)>=0;
+  sel.value=isCap?loc:'';
+  if(inp && document.activeElement!==inp){ inp.value=(!isCap && loc)?loc:''; }
+  if(cur){ cur.innerHTML=loc?('<b>'+esc(loc)+'</b>'):'<span class="sub">off — no weather shown in the mini menu</span>'; }
+}
+async function saveWeather(){
+  const sel=document.getElementById('weather-city'), inp=document.getElementById('weather-custom');
+  const custom=(inp&&inp.value||'').trim();
+  const loc=custom || (sel&&sel.value) || '';
+  const r=await fetch('/api/ui/weather',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({location:loc})});
+  if(!r.ok){ toast('Save failed: '+(await r.text())); return; }
+  const j=await r.json();
+  toast(j.location?('Weather location saved: '+j.location):'Weather location disabled');
+  if(inp){ inp.value=''; }
+  await load();
+}
+function clearWeatherCustom(){
+  const inp=document.getElementById('weather-custom');
+  if(inp){ inp.value=''; inp.focus(); }
+  toast('Custom ID cleared — press Save to use the selected city');
 }
 
 async function saveTMDB(){

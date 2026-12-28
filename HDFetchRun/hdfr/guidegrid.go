@@ -36,6 +36,12 @@ type gridChannel struct {
 	LCN        int             `json:"lcn"`
 	Name       string          `json:"name"`
 	LCNs       []int           `json:"lcns"`
+	Kind       string          `json:"kind,omitempty"` // "dvb" or "iptv"
+	Playlist   string          `json:"playlist,omitempty"`
+	Key        string          `json:"key,omitempty"`
+	ChannelID  string          `json:"channel_id,omitempty"`
+	TvgID      string          `json:"tvg_id,omitempty"`
+	Logo       string          `json:"logo,omitempty"`
 	Source     string          `json:"source,omitempty"` // "eit" for EIT fallback
 	Programmes []gridProgramme `json:"programmes,omitempty"`
 }
@@ -96,7 +102,7 @@ func (h *hdhr) guideGrid(start, end int64) (out []gridChannel, minStart, maxStop
 				order = append(order, l)
 			}
 		}
-		gc := gridChannel{LCN: c.LCN, Name: c.Name, LCNs: lcns}
+		gc := gridChannel{LCN: c.LCN, Name: c.Name, LCNs: lcns, Kind: "dvb"}
 		var fallback []tvhProgramme
 		for _, l := range order {
 			id := ids[l]
@@ -158,10 +164,38 @@ func (h *hdhr) registerGuideGrid(mux *http.ServeMux) {
 		if end-start > 6*3600 {
 			end = start + 6*3600
 		}
+		if r.URL.Query().Get("source") == "iptv" || r.URL.Query().Get("playlist") != "" {
+			playlist := r.URL.Query().Get("playlist")
+			if playlist == "" {
+				http.Error(w, "playlist required", http.StatusBadRequest)
+				return
+			}
+			var (
+				chans    []gridChannel
+				minS     int64
+				maxS     int64
+				loading  bool
+				epgError string
+			)
+			if h.iptv != nil {
+				chans, minS, maxS, loading, epgError = h.iptv.iptvGuideGrid(playlist, start, end)
+			} else {
+				epgError = "iptv unavailable"
+			}
+			writeJSON(w, map[string]any{
+				"now": now, "start": start, "end": end,
+				"min": minS, "max": maxS,
+				"kind": "iptv", "playlist": playlist,
+				"loading": loading, "guide_error": epgError,
+				"channels": chans,
+			})
+			return
+		}
 		chans, minStart, maxStop := h.guideGrid(start, end)
 		writeJSON(w, map[string]any{
 			"now": now, "start": start, "end": end,
 			"min": minStart, "max": maxStop,
+			"kind":     "dvb",
 			"channels": chans,
 		})
 	})

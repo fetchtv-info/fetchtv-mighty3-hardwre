@@ -53,7 +53,7 @@ TARGETS = {
     "m616t": {
         "build": os.path.join(ROOT, "build"),
         "files": (
-            "hdfrd", "hdpump", "config.json", "index.html", "app.js", "ui.css",
+            "hdfrd", "hdpump", "config.json", "index.html", "app.js", "ui.css", "hls-1.2.0.min.js",
             "ca-bundle.pem", "nxserver", "install.sh", "uninstall.sh", "harden-localrc.sh",
         ),
         "backup": "/root/HDFR/backup/nxserver.orig",
@@ -62,7 +62,7 @@ TARGETS = {
     "m605t": {
         "build": os.path.join(ROOT, "build", "m605t"),
         "files": (
-            "hdfrd", "hdpump", "config.json", "index.html", "app.js", "ui.css",
+            "hdfrd", "hdpump", "config.json", "index.html", "app.js", "ui.css", "hls-1.2.0.min.js",
             "ca-bundle.pem", "boot.html", "boot.sh", "install.sh", "uninstall.sh",
         ),
         "backup": "/root/HDFR/backup/yx_config_user.ini.orig",
@@ -105,7 +105,7 @@ def manifest() -> dict[str, str]:
     return out
 
 
-TEXT_FILES = ("install.sh", "uninstall.sh", "nxserver", "boot.html", "boot.sh", "config.json", "index.html", "app.js", "ui.css")
+TEXT_FILES = ("install.sh", "uninstall.sh", "nxserver", "boot.html", "boot.sh", "config.json", "index.html", "app.js", "ui.css", "hls-1.2.0.min.js")
 
 
 def normalise(name: str, data: bytes) -> bytes:

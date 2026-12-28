@@ -20,7 +20,7 @@ const (
 // runtime files a bundle must contain for install.sh to work. The gen2 boot
 // rein points the browser at boot.html, which starts hdfrd through the takin
 // bridge; there is no nxserver launcher to replace on this box.
-var updateRequired = []string{"hdfrd", "install.sh", "boot.html", "boot.sh", "app.js", "index.html", "ui.css"}
+var updateRequired = []string{"hdfrd", "install.sh", "boot.html", "boot.sh", "app.js", "index.html", "ui.css", "hls-1.2.0.min.js"}
 
 // hdpumpCommand launches the gen2 sidecar directly: it is a normal MIPS/uClibc
 // executable with /lib/ld-uClibc.so.0 as its interpreter, and it dlopen()s the

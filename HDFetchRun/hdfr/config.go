@@ -57,6 +57,11 @@ type Config struct {
 	// the menu only has to write a city name. Set it empty and use guide_url
 	// for a custom feed.
 	GuideCity string `json:"guide_city"`
+	// WeatherLocation selects the BOM public forecast XML used for the mini
+	// menu weather summary: an Australian capital city name, "off"/empty for
+	// none, or a BOM XML product ID such as IDV10753 (optionally /Area).
+	// Only the public BOM XML feeds are fetched; no BOM data is redistributed.
+	WeatherLocation string `json:"weather_location"`
 	// GuideSource selects the guide: "xml" (download XMLTV from xmltv.net, the
 	// default) or "eit" (scan the broadcasters' own EIT tables off each
 	// multiplex with an idle network tuner and build an XMLTV cache from them).
@@ -184,6 +189,23 @@ type Config struct {
 	// (32-char query key) or a v4 API Read Access Token (Bearer JWT). Entered
 	// through the LAN admin page, stored in config.json.
 	TMDBAPIKey string `json:"tmdb_api_key,omitempty"`
+
+	// JellyfinURL / JellyfinAPIKey configure the optional Jellyfin library
+	// source. Both are entered on the LAN admin page and stored in config.json;
+	// the API key is never exposed to the on-box page (hdfrd proxies requests).
+	JellyfinURL    string `json:"jellyfin_url,omitempty"`
+	JellyfinAPIKey string `json:"jellyfin_api_key,omitempty"`
+
+	// JellyfinPrefs remembers the per-library Jellyfin options column
+	// (sort / filter / series / view), keyed by Jellyfin library parent id.
+	JellyfinPrefs map[string]JellyfinPref `json:"jellyfin_prefs,omitempty"`
+}
+
+type JellyfinPref struct {
+	Sort   string `json:"sort"`
+	Filter string `json:"filter"`
+	Series string `json:"series"`
+	View   string `json:"view"`
 }
 
 var iptvPlaylistIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
@@ -211,6 +233,7 @@ func defaultConfig() Config {
 		// box is region-locked to its own mux anyway. The menu can change the
 		// city; guide_url stays free for a custom feed.
 		GuideCity:         "Adelaide",
+		WeatherLocation:   "Adelaide",
 		GuideRefreshHours: 24,
 		GuideSource:       "xml",
 		EitScanHours:      12,
@@ -290,6 +313,11 @@ func loadConfig(path string) (Config, error) {
 	if cfg.IPTVHidden == nil {
 		cfg.IPTVHidden = []string{}
 	}
+	if canon, err := canonicalWeatherLocation(cfg.WeatherLocation); err == nil {
+		cfg.WeatherLocation = canon
+	} else {
+		return cfg, fmt.Errorf("%s: %w", path, err)
+	}
 	if err := cfg.validate(); err != nil {
 		return cfg, fmt.Errorf("%s: %w", path, err)
 	}
@@ -320,6 +348,9 @@ func (c Config) validate() error {
 	}
 	if c.GuideURL != "" && !strings.HasPrefix(c.GuideURL, "http://") && !strings.HasPrefix(c.GuideURL, "https://") {
 		return fmt.Errorf("guide_url %q must start with http:// or https://", c.GuideURL)
+	}
+	if err := validateWeatherLocation(c.WeatherLocation); err != nil {
+		return err
 	}
 	switch c.StreamSource {
 	case "", "recorder":
@@ -417,6 +448,9 @@ func (c Config) validate() error {
 				return errors.New("tmdb_api_key contains invalid characters")
 			}
 		}
+	}
+	if err := checkJellyfinConfig(c); err != nil {
+		return err
 	}
 	if len(c.IPTVPlaylists) > 32 {
 		return fmt.Errorf("iptv_playlists has %d entries (max 32)", len(c.IPTVPlaylists))

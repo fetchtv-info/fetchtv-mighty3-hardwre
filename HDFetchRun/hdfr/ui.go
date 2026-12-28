@@ -62,6 +62,12 @@ func startUI(hd *hdhr, log *Logger, started time.Time, sig *signalStore) {
 	mux.HandleFunc("/api/ui/artwork", func(w http.ResponseWriter, r *http.Request) {
 		hd.handleUIArtwork(w, r)
 	})
+	mux.HandleFunc("/api/ui/jellyfin", func(w http.ResponseWriter, r *http.Request) {
+		hd.handleUIJellyfin(w, r)
+	})
+	mux.HandleFunc("/api/ui/weather", func(w http.ResponseWriter, r *http.Request) {
+		hd.handleUIWeather(w, r)
+	})
 	mux.HandleFunc("/api/ui/iptv/playlists", hd.handleUIIPTVPlaylists)
 	mux.HandleFunc("/api/ui/iptv/reload", hd.handleUIIPTVReload)
 	mux.HandleFunc("/api/ui/radio-off", func(w http.ResponseWriter, r *http.Request) {
@@ -143,6 +149,9 @@ func (h *hdhr) uiState(started time.Time) map[string]any {
 		"recorder_streams": h.recorderStreams(),
 		"tmdb_key_set":     tmdbKey != "",
 		"tmdb_key_hint":    tmdbHint,
+		"jellyfin_url":     strings.TrimSpace(cur.JellyfinURL),
+		"jellyfin_key_set": strings.TrimSpace(cur.JellyfinAPIKey) != "",
+		"weather_location": cur.WeatherLocation,
 	}
 }
 
@@ -211,6 +220,42 @@ func (h *hdhr) handleUILCN(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "enabled": h.enabledCount()})
 }
 
+func (h *hdhr) handleUIWeather(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		cur := h.cfg()
+		writeJSON(w, map[string]any{"ok": true, "location": cur.WeatherLocation})
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Location *string `json:"location"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil {
+		http.Error(w, "bad json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.Location == nil {
+		http.Error(w, "location required (empty string disables)", http.StatusBadRequest)
+		return
+	}
+	canon, err := canonicalWeatherLocation(*req.Location)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	cur := h.cfg()
+	cur.WeatherLocation = canon
+	if err := saveConfig(h.cfgPath, cur); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	h.log.Printf("ui: weather location set to %q", canon)
+	writeJSON(w, map[string]any{"ok": true, "location": canon})
+}
+
 func (h *hdhr) handleUIArtwork(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -263,6 +308,56 @@ func (h *hdhr) handleUIArtwork(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, map[string]any{"ok": true, "tmdb_key_set": nextKey != "", "tmdb_key_hint": tmdbHint, "retried": retried})
+}
+
+// handleUIJellyfin stores the optional Jellyfin server URL and API key. An
+// empty url+key clears the integration; a key without a URL is refused.
+func (h *hdhr) handleUIJellyfin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		URL    *string `json:"url"`
+		APIKey *string `json:"api_key"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
+		http.Error(w, "bad json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	cur := h.cfg()
+	nextURL := strings.TrimRight(strings.TrimSpace(cur.JellyfinURL), "/")
+	nextKey := strings.TrimSpace(cur.JellyfinAPIKey)
+	if req.URL != nil {
+		nextURL = strings.TrimRight(strings.TrimSpace(*req.URL), "/")
+	}
+	if req.APIKey != nil {
+		nextKey = strings.TrimSpace(*req.APIKey)
+	}
+	if nextKey != "" && nextURL == "" {
+		http.Error(w, "enter the Jellyfin server URL as well as the API key", http.StatusBadRequest)
+		return
+	}
+	cur.JellyfinURL = nextURL
+	cur.JellyfinAPIKey = nextKey
+	if err := checkJellyfinConfig(cur); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := saveConfig(h.cfgPath, cur); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	state := "cleared"
+	if nextURL != "" && nextKey != "" {
+		state = "saved"
+	}
+	h.log.Printf("ui: Jellyfin settings %s (%s)", state, nextURL)
+	writeJSON(w, map[string]any{
+		"ok":               true,
+		"jellyfin_url":     nextURL,
+		"jellyfin_key_set": nextKey != "",
+	})
 }
 
 func (h *hdhr) handleUIRadioOff(w http.ResponseWriter, r *http.Request) {

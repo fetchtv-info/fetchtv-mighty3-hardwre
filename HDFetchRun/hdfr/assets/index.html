@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>HDFetchRun</title>
-<link rel="stylesheet" href="/ui.css?v=103">
+<link rel="stylesheet" href="/ui.css?v=126">
 </head>
 <body>
 <div id="stage">
@@ -50,11 +50,23 @@
       <span class="miitem" data-mi="0">Guide</span><span class="mibar">|</span>
       <span class="miitem" data-mi="1">Recordings</span><span class="mibar">|</span>
       <span class="miitem" data-mi="2">Scheduler</span><span class="mibar">|</span>
-      <span class="miitem" data-mi="3">Internet TV</span>
+      <span class="miitem" data-mi="3">Internet TV</span><span class="mibar">|</span>
+      <span class="miitem" data-mi="jf">Jellyfin</span><span class="mibar">|</span>
     </div>
     <div class="mispacer"></div>
+    <span class="miitem miweather hidden" id="mi-weather" data-mi="wx"></span><span class="mibar hidden" id="mi-weather-bar">|</span>
     <span class="miitem" data-mi="4">Settings</span>
   </div>
+</div>
+
+<div id="iptv-retry" class="hidden">
+  <div class="rt-top">
+    <span class="rt-title">Retrying</span>
+    <span class="rt-msg" id="iptv-retry-msg"></span>
+    <span class="rt-spacer"></span>
+    <span class="rt-count" id="iptv-retry-count"></span>
+  </div>
+  <div class="rt-bar"><div class="rt-fill" id="iptv-retry-fill"></div></div>
 </div>
 
 <div id="toast" class="hidden"></div>
@@ -68,6 +80,17 @@
   <div class="ropts" id="r-opts"></div>
   <div class="rbody" id="r-body"></div>
   <div class="rfoot" id="r-foot"></div>
+</div>
+
+<div id="jf" class="hidden">
+  <div class="rhead">
+    <div class="rbrand" id="jf-brand">Jellyfin</div>
+    <div class="rsub" id="jf-sub"></div>
+    <div class="rclock" id="jf-clock"></div>
+  </div>
+  <div class="ropts hidden" id="jf-opts"></div>
+  <div class="rbody" id="jf-body"></div>
+  <div class="rfoot" id="jf-foot"></div>
 </div>
 
 <div id="rconfirm" class="hidden">
@@ -184,6 +207,10 @@
   </div>
 </div>
 
-<script src="/app.js?v=137"></script>
+<div id="jfvideo-wrap" class="hidden">
+  <video id="jfvideo" playsinline muted></video>
+</div>
+
+<script src="/app.js?v=179"></script>
 </body>
 </html>
